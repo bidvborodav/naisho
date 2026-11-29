@@ -44,7 +44,7 @@ Fixed after the first review: the footer blinked (rich erased the panel before e
 - No Core ML/ANE work for the CLI: PyTorch/MPS is fast enough.
 
 ## Next
-- Native macOS app: design in `docs/macos-app.md`. SwiftUI app over an `Engine` protocol; first engine is the Python pipeline via `naisho --events`; a Core ML spike decides whether a native engine replaces it.
+- Native macOS app: design in `docs/macos-app.md`. Pure Swift on macOS 27, FluidAudio Core ML (community-1 diarizer, Parakeet UK int8), models bundled under CC BY 4.0. A Core ML spike checks it against the Python pipeline first.
 
 ## Open
 - Word accuracy against a manual 5-min reference transcript.

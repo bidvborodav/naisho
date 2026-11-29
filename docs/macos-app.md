@@ -4,7 +4,7 @@ Status: design only, no code yet (2026-11-29).
 
 ## Goal
 
-The same transcript the CLI makes, without opening a terminal: drop a recording, pick the number of speakers, read the transcript. It stays fully offline and private.
+The same transcript the CLI makes, without opening a terminal: drop a recording, pick the number of speakers, read the transcript. It stays fully offline and private, and the models ship inside the app.
 
 ## Not in v1 (YAGNI)
 
@@ -12,62 +12,62 @@ The same transcript the CLI makes, without opening a terminal: drop a recording,
 - A queue of several files, a menu bar extra, live microphone input
 - Whisper fallback, languages other than Ukrainian
 - App Store distribution
+- Older macOS versions: **macOS 27 only**
 
-## The one decision that shapes everything: which engine runs the models
+## Engine: native Core ML, through FluidAudio
 
-| | A. Python engine (today's pipeline) | B. Native Core ML (FluidAudio) |
+Both models already exist as Core ML builds, so the app can be pure Swift with no bundled Python.
+
+| Stage | CLI today (PyTorch, MPS) | App (Core ML, FluidAudio) |
 |---|---|---|
-| Accuracy | Already measured (`docs/accuracy.md`) | Unknown: needs the same checks again |
-| Speed | 8.5x real time (`docs/speed.md`) | Unknown, possibly faster on the Neural Engine |
-| Memory | Up to 6 GB peak | Likely less |
-| App size | Python, torch and models: about 2–3 GB | Swift and Core ML models only |
-| Shipping to others | Hard: bundle Python, sign every binary | Normal Mac app |
-| Risk | Low | FluidAudio silently falls back to stock Parakeet v3; the diarizer is a different model than community-1 |
+| Speakers | pyannote `speaker-diarization-community-1` | FluidAudio offline diarizer, a Core ML conversion of community-1 (fbank, segmentation, embeddings, PLDA). Reported within ~1% DER of PyTorch |
+| Speech to text | `parakeet-tdt-0.6b-v3-uk`, Transformers | The same fine-tune's own Core ML int8 build (`coreml/int8/parakeet-tdt-0.6b-v3/`, 567 MB encoder, Neural Engine). The model card reports ~190x real time on an M3 Pro |
+| Audio | ffmpeg, mono 16 kHz, `highpass=f=80` | AVFoundation to mono 16 kHz, then an 80 Hz high-pass biquad (Accelerate) |
 
-**Recommendation: build the app against an `Engine` protocol, starting with A, and spike B on the side.**
-- A gives a working app at once on this Mac, with the validated pipeline.
-- The spike decides with numbers whether B replaces A. If B matches on accuracy, it removes the Python bundling problem altogether.
-- The UI does not change either way.
+The Parakeet UK repo already ships the Core ML build in FluidAudio's layout (folder name `parakeet-tdt-0.6b-v3`, `config.json` names it `uk_v5`). No conversion is needed.
+
+**Known risk:** FluidAudio silently falls back to stock Parakeet v3 if the custom folder fails to load. The app loads only from a local folder, never downloads, and checks `config.json` names `ihnatov-yuri/parakeet-tdt-0.6b-v3-uk` before it starts.
+
+**Fallback, only if the spike fails:** a Python engine that runs `naisho --events` and reads JSON progress lines. Not designed further until needed.
+
+## Licences (models ship inside the app)
+
+| Part | Licence | What we must do |
+|---|---|---|
+| pyannote community-1 (and FluidAudio's conversion) | CC BY 4.0 | Credit pyannote, link the licence, say it was converted to Core ML |
+| Parakeet UK | CC BY 4.0 | Credit "Yuri Ihnatov (https://ihnatov.nl), fine-tuned from NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0)", link the licence, say whether we changed it (we don't) |
+| FluidAudio | Apache 2.0 | Include its licence and NOTICE |
+
+All of it goes into an Acknowledgements file shown from the About window. community-1 is gated on Hugging Face for contact details, but CC BY 4.0 allows redistribution. Check FluidAudio's diarizer model card for its own terms before step 4.
 
 ## Architecture
 
 ```
 mac/
-  NaishoKit/            Swift package, no UI, unit-tested with `swift test`
-    Engine.swift        protocol: run(file, options) -> AsyncThrowingStream<Event>
-    Event.swift         stage(i), fraction(0..1), estimate(audioSeconds), done(paths), failed(message)
-    PythonEngine.swift  starts `naisho --events`, reads JSON lines from stdout
-    Job.swift           @Observable state the UI shows: stage, fraction, time left, result
-  Naisho/               SwiftUI app target (Xcode project)
+  NaishoKit/              Swift package, no UI, `swift test`
+    Segment.swift         port of segment.py: merge, drop, split at low energy, gaps
+    Render.swift          port of render.py: txt, srt, json
+    Audio.swift           decode + high-pass + rms + energy cut
+    Pipeline.swift        diarize -> segment -> fill gaps -> transcribe; AsyncThrowingStream<Event>
+    Job.swift             @Observable state for the UI: stage, fraction, time left, result
+  naisho-mac/             tiny command-line target, used by the spike to compare with the Python CLI
+  Naisho/                 SwiftUI app (Xcode project), macOS 27, Swift 6
 ```
 
-- Swift 6, SwiftUI, Observation, macOS 15 or later, Apple silicon only.
-- `Job` holds all the logic the views need (time left, stage titles), so views stay thin and `Job` is tested with a fake engine.
+- `Segment` and `Render` are pure and get the same test cases as `tests/test_segment.py` and the render tests, so both versions agree.
+- `Pipeline` reports progress as events, and the UI is just one way of showing them, as `on_progress` already works in the CLI.
 - Brand strings and the accent color come from one place, as `brand.py` does for the CLI.
-
-### Python side: one small change
-
-Add `--events` to the CLI: instead of the rich panel it prints one JSON object per line to stdout. For example:
-
-```json
-{"stage": 1}
-{"fraction": 0.42}
-{"audio_seconds": 1564.2}
-{"done": {"txt": "/path/in.txt"}}
-{"error": "ffmpeg could not read the file"}
-```
-
-`EventView` gets the same methods as `StatusView` (`stage`, `set_fraction`, `details`, `finish_stage`), so `cli.py` only chooses between the two. The model code does not change. Cancelling is the app ending the process: there is no stage cache, so nothing is left half-written except the temporary WAV, which the system cleans up.
+- Stages run one after the other and each model is freed before the next loads (16 GB RAM).
 
 ## Interface (Apple HIG)
 
 One window, three states. Plain language and no jargon: "speakers", not "diarization".
 
-1. **Ready**: a large drop area, "Drop a recording here", with an Open… button (⌘O). Below it: **Speakers** (Automatic, 1–10) and a **Faster speaker detection** toggle with the note "Speaker labels may differ". Output formats (.txt always, .srt, .json) live in Settings (⌘,), because people set them once.
-2. **Working**: the file name, the three stages from the CLI (Preparing audio, Finding speakers, Transcribing) with check marks, one progress bar, "About 4 min left", and Cancel (⌘.). The Dock icon shows progress. A notification arrives when it finishes if the window is in the background.
+1. **Ready**: a large drop area, "Drop a recording here", with an Open… button (⌘O). Below it: **Speakers** (Automatic, 1–10). Output formats (.txt always, .srt, .json) live in Settings (⌘,), because people set them once. `--fast` is left out: the Core ML diarizer's speed is measured first.
+2. **Working**: the file name, the three stages from the CLI (Preparing audio, Finding speakers, Transcribing) with check marks, one progress bar, "About 1 min left", and Cancel (⌘.). The Dock icon shows progress. A notification arrives when it finishes if the window is in the background.
 3. **Done**: the transcript in a read-only text view, each speaker in its own color, with timestamps. Toolbar: Show in Finder, Copy, Transcribe Another. The files are written next to the recording, as the CLI does.
 
-Errors say what happened and what to do, for example "Naisho couldn't read this file. Try converting it to .m4a or .wav." Missing models get their own screen with the setup steps.
+Errors say what happened and what to do, for example "Naisho couldn't read this file. Try converting it to .m4a or .wav."
 
 Accessibility: every control has a VoiceOver label; progress is announced on each stage change; the full keyboard path works (open, start, cancel, copy); colors are not the only speaker cue (the text says "Speaker 1"); Reduce Motion turns off animation; light and dark mode.
 
@@ -83,21 +83,26 @@ Sources: Apple's HIG change log (2025–2026) and reports on the macOS 27 revisi
 - **Touch on Mac** (HIG, October 2026): no control appears only on hover, and controls use standard sizes.
 - **App icon**: a layered Liquid Glass icon made in Icon Composer 2. Symbols come from SF Symbols 8.
 - Design against Apple's macOS 27 UI kit (Figma or Sketch).
+- macOS 27 only, so use current SwiftUI APIs directly, with no availability checks.
 
-The window says "Stays on this Mac" in the footer, as the CLI panel does. The app makes no network requests; turn on App Sandbox without the network permission once the engine allows it (B, or A with a bundled Python).
+The window says "Stays on this Mac" in the footer, as the CLI panel does. The app makes no network requests and runs in the App Sandbox without the network permission. It may read only the file it was given and write next to it (security-scoped access through the open panel or drop).
 
 ## Steps
 
 Each step is a branch, tested before it is merged.
 
-1. **`feat/events`** (Python): `--events` and `EventView`, with unit tests. The panel output does not change.
-2. **`feat/mac-kit`**: `NaishoKit` with `Engine`, `Event`, `Job`, `PythonEngine`. Tests: decoding events, time left, cancelling, a failed run, all with a fake engine. `PythonEngine` points at the local `.venv` for now.
-3. **`feat/mac-app`**: the three window states, Settings, errors, accessibility. Check on a real recording that the app's `.txt` matches the CLI's byte for byte.
-4. **`spike/coreml`** (any time after step 2): FluidAudio diarizer plus a Core ML build of `parakeet-tdt-0.6b-v3-uk` on the files used in `docs/validation.md`. Check that the fine-tune actually loaded (Ukrainian text, not the stock model's output). Measure speed, memory and disagreement as in `docs/accuracy.md`. Write `docs/coreml-spike.md`. If it matches, add `CoreMLEngine` and make it the default.
-5. **`feat/mac-package`**: depends on step 4. With B: sign and notarize an ordinary app, models in `~/Library/Application Support/Naisho/models`. With A: bundle a standalone Python with `uv`, then the same.
+1. **`spike/coreml`**: `NaishoKit` ports of `segment.py`, `render.py` and the audio steps, plus `naisho-mac in.m4a --speakers N`. Run it on the files used in `docs/validation.md`. Check:
+   - the fine-tune is the one running (`config.json`, and Ukrainian text unlike the stock model's);
+   - speaker turns against pyannote PyTorch, and text disagreement against the Python transcript, scored with one global alignment as in `docs/accuracy.md`;
+   - speed and peak memory against `docs/speed.md`.
+
+   Write `docs/coreml-spike.md`. If it matches, go on. If not, decide between fixing it and the Python fallback.
+2. **`feat/mac-kit`**: `Pipeline` events, `Job`, cancelling, errors. Tests with a stand-in pipeline for time left, cancelling and a failed run.
+3. **`feat/mac-app`**: the three window states, Settings, errors, accessibility, Acknowledgements. Check on a real recording that the app's `.txt` matches `naisho-mac`'s byte for byte.
+4. **`feat/mac-package`**: models in the app bundle (int8 Parakeet ~0.6 GB plus the diarizer), sign and notarize, Developer ID distribution.
 
 ## Open questions
 
-- Model licenses: may community-1 and the Parakeet UK fine-tune be shipped inside the app, or must people download them once themselves? This decides the first-run screen.
-- Is a Core ML build of the Parakeet UK fine-tune available, or must it be converted? Conversion would add work to step 4.
-- Is macOS 15 the right minimum, or only the current macOS?
+- The FluidAudio diarizer: does it take `num_speakers` and give exclusive (non-overlapping) turns like `exclusive_speaker_diarization`? If not, the turns need flattening in `Segment`.
+- Is FluidAudio's own model card for the diarizer CC BY 4.0, matching community-1?
+- AVFoundation decoding vs ffmpeg: do they give the same samples closely enough that the transcripts match? The spike answers this.
