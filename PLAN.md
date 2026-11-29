@@ -13,6 +13,9 @@ Goal: `naisho in.m4a` → offline Ukrainian transcript with speakers. See CLAUDE
 
 3. **Rebrand** (`feat/naisho-rebrand`): locoWhyspr is now Naisho (ないしょ). Command `naisho`, package `naisho/`, variable `NAISHO_MODELS`. The old names are not kept as aliases.
 
+## README poster (`docs/readme-poster`)
+Add `docs/poster.png` under the README title, 560 px wide, with alt text. No code changes.
+
 ## Public release audit
 The repository is public.
 - No local paths, account names, recording names or text taken from recordings.

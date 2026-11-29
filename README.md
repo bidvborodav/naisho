@@ -1,5 +1,10 @@
 # Naisho (ないしょ)
 
+<p align="center">
+  <img src="docs/poster.png" width="560"
+       alt="Naisho poster: Your recordings stay on your Mac. Offline Ukrainian transcripts that show who said what.">
+</p>
+
 Naisho turns an audio recording into a timestamped Ukrainian transcript that shows who said what. It runs entirely on your Mac, so your recordings stay on it.
 
 ```sh

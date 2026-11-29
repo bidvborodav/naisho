@@ -10,7 +10,7 @@ Fully offline Ukrainian transcription with speaker diarization on an M1 Pro (16 
 
 Today: a Python CLI with a live progress panel. Next: a native macOS app, so don't invest in more terminal UI.
 
-Plan: `PLAN.md`. Measurements: `docs/` (`speed.md`, `accuracy.md`, `short-chunks.md`, `spike.md`, `validation.md`).
+Plan: `PLAN.md`. Measurements: `docs/` (`speed.md`, `accuracy.md`, `short-chunks.md`, `spike.md`, `validation.md`). `docs/poster.png` is the README image.
 
 ## Public repository
 
