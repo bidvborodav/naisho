@@ -71,6 +71,19 @@ Errors say what happened and what to do, for example "Naisho couldn't read this 
 
 Accessibility: every control has a VoiceOver label; progress is announced on each stage change; the full keyboard path works (open, start, cancel, copy); colors are not the only speaker cue (the text says "Speaker 1"); Reduce Motion turns off animation; light and dark mode.
 
+### macOS 27 design (Liquid Glass)
+
+Sources: Apple's HIG change log (2025–2026) and reports on the macOS 27 revisions. The HIG pages themselves were not readable by tool, so recheck this list in a browser before step 3.
+
+- **Standard components only.** Toolbars, sheets, buttons, menus and search pick up Liquid Glass when built with the current Xcode. No custom `.glassEffect()` in v1.
+- **Glass belongs to controls, not content.** The drop area and the transcript stay plain, readable surfaces. Glass is only for the toolbar layer.
+- **Don't fake translucency.** macOS 27 lets people choose how clear or tinted glass is, and Reduce Transparency makes it opaque. Use system materials and colors only, and test both settings plus Increase Contrast.
+- **Unified toolbar**, macOS 27 style: a title and a few buttons. Let the transcript scroll under it with the system scroll edge effect (HIG, June 2026).
+- **Menu icons sparingly** (HIG menu guidance, June 2026): the standard menus, plus Open…, Copy Transcript and Show in Finder.
+- **Touch on Mac** (HIG, October 2026): no control appears only on hover, and controls use standard sizes.
+- **App icon**: a layered Liquid Glass icon made in Icon Composer 2. Symbols come from SF Symbols 8.
+- Design against Apple's macOS 27 UI kit (Figma or Sketch).
+
 The window says "Stays on this Mac" in the footer, as the CLI panel does. The app makes no network requests; turn on App Sandbox without the network permission once the engine allows it (B, or A with a bundled Python).
 
 ## Steps
