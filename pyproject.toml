@@ -1,0 +1,28 @@
+[project]
+name = "naisho"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "pyannote.audio>=4",
+  "transformers>=5",
+  "torch",
+  "soundfile",
+  "numpy",
+  "librosa",
+  "rich",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+naisho = "naisho.cli:main"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "ARG"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools]
+packages = ["naisho"]

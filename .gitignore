@@ -1,0 +1,34 @@
+# Python and models
+.venv/
+models/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Local tools and secrets
+.DS_Store
+.claude/
+.env
+.env.*
+
+# Recordings and transcripts are private
+recordings/
+*.m4a
+*.mp3
+*.wav
+*.mp4
+*.mov
+*.aac
+*.flac
+*.ogg
+*.opus
+*.aiff
+*.caf
+*.webm
+*.txt
+*.srt
+*.vtt
+/*.json
