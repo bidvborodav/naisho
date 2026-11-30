@@ -13,9 +13,11 @@ audio is kept in memory only until its window is transcribed.
 import argparse
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -51,7 +53,10 @@ class Recognizer:
 
         _quiet()
         self.torch = torch
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        # Live, the GPU is busy with the map model: sharing it made Parakeet 10-50x
+        # slower (17-93 s per window). NAISHO_ASR_DEVICE=cpu keeps it off the GPU.
+        mps = torch.backends.mps.is_available()
+        self.device = os.environ.get("NAISHO_ASR_DEVICE", "mps" if mps else "cpu")
         self.proc = AutoProcessor.from_pretrained(str(MODELS / "parakeet-uk"))
         model = AutoModelForTDT.from_pretrained(str(MODELS / "parakeet-uk"))
         self.model = model.eval().to(self.device)
@@ -105,20 +110,47 @@ def from_mic(asr: Recognizer, device: str, size: float) -> None:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     # ffmpeg ignores Ctrl-C (new session) and is stopped below.
     rec = subprocess.Popen(cmd, stdout=subprocess.PIPE, start_new_session=True)
+    # A thread drains the microphone all the time. Reading it only between
+    # transcriptions let ffmpeg's pipe fill up while Parakeet worked, and speech
+    # was lost (a 20-minute meeting gave 10.6 minutes of text).
+    chunks: queue.SimpleQueue = queue.SimpleQueue()
+
+    def drain() -> None:
+        while data := rec.stdout.read(SR * 4):  # one second of float32
+            chunks.put(np.frombuffer(data, np.float32))
+
+    threading.Thread(target=drain, daemon=True).start()
     buf, offset = np.zeros(0, np.float32), 0.0
+
+    def take() -> np.ndarray:
+        parts = [buf]
+        while not chunks.empty():
+            parts.append(chunks.get())
+        return np.concatenate(parts)
+
     print(f"listening on input {device}; Ctrl-C ends", file=sys.stderr, flush=True)
     try:
-        while data := rec.stdout.read(SR * 4):  # one second of float32
-            buf = np.concatenate([buf, np.frombuffer(data, np.float32)])
-            if len(buf) >= size * 1.2 * SR:
-                cut = energy_cut(buf, SR)
-                end = cut(size * 0.8, size * 1.2)
-                emit(asr, buf, 0.0, end, cut, offset)
-                buf, offset = buf[int(end * SR) :], offset + end
+        while rec.poll() is None:
+            buf = take()
+            if len(buf) < size * 1.2 * SR:
+                time.sleep(0.5)
+                continue
+            cut = energy_cut(buf, SR)
+            end = cut(size * 0.8, size * 1.2)
+            emit(asr, buf, 0.0, end, cut, offset)
+            buf, offset = buf[int(end * SR) :], offset + end
     except KeyboardInterrupt:
         pass
     finally:
         rec.terminate()
+        rec.wait()
+    time.sleep(0.2)  # the drain thread's last second
+    buf = take()
+    while len(buf) >= size * 1.2 * SR:  # what was recorded but not yet transcribed
+        cut = energy_cut(buf, SR)
+        end = cut(size * 0.8, size * 1.2)
+        emit(asr, buf, 0.0, end, cut, offset)
+        buf, offset = buf[int(end * SR) :], offset + end
     if len(buf) > 2 * SR:  # the last words
         emit(asr, buf, 0.0, len(buf) / SR, energy_cut(buf, SR), offset)
 

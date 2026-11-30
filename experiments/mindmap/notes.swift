@@ -102,9 +102,13 @@ func readLedger(_ path: String?) -> Ledger? {
 func ollama(_ model: String, _ prompt: String) async throws -> Notes {
   var req = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/chat")!)
   req.httpMethod = "POST"
-  req.timeoutInterval = 300
+  // A runaway generation once ran 5 minutes and stalled the live map: notes are
+  // short, so cap the output and give up after 90 s.
+  req.timeoutInterval = 90
   req.httpBody = try JSONSerialization.data(withJSONObject: [
-    "model": model, "stream": false, "format": schema, "think": false, "options": ["temperature": 0],
+    "model": model, "stream": false, "format": schema, "think": false, "keep_alive": "30m",
+    // Same context as replan.py, so Ollama never reloads the shared model.
+    "options": ["temperature": 0, "num_ctx": 8192, "num_predict": 512],
     "messages": [["role": "system", "content": rules], ["role": "user", "content": prompt]],
   ])
   let (data, _) = try await URLSession.shared.data(for: req)

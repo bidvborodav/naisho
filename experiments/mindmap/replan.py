@@ -137,6 +137,7 @@ QUOTES = 2  # original window texts kept per idea
 
 
 NUM_CTX = 8192
+MAX_OUT = 2048  # output tokens per call; placements for ~15 notes take ~600
 CALLS: list[dict] = []  # per model call since the last snapshot: step, tokens, seconds
 
 
@@ -149,7 +150,8 @@ def ask(model: str, rules: str, prompt: str, schema: dict, step: str = "") -> di
         # Prompts stay around 3k tokens (CALLS tracks it). A small context and
         # keeping the model loaded avoid unload/reload stalls on a 16 GB Mac.
         "keep_alive": "30m",
-        "options": {"temperature": 0, "num_ctx": NUM_CTX},
+        # The output cap stops a runaway generation (it repeated itself for 5 min).
+        "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUT},
         "messages": [
             {"role": "system", "content": rules},
             {"role": "user", "content": prompt},
@@ -599,6 +601,7 @@ def main() -> None:
         notes = sum(len(w["notes"]) for w in pending)
         tick = time.monotonic()
         placed = merges = 0
+        filed: list[dict] = []
         try:
             placed = place(args.model, themes, ledger, pending)
             if notes and not placed:  # nothing filed: try once more
@@ -608,13 +611,7 @@ def main() -> None:
             ukrainian_names(args.model, themes)
             merges = compact(args.model, themes)
             error = None
-            try:
-                ledger = update_ledger(args.model, themes, ledger, pending)
-                with open(args.ledger, "w") as f:
-                    json.dump(ledger, f, ensure_ascii=False)
-            except Exception as e:  # the old ledger still helps
-                error = f"ledger: {e}"
-            pending = []
+            filed, pending = pending, []
         except Exception as e:  # keep the map; these notes go into the next update
             error = str(e)
         took = time.monotonic() - tick
@@ -655,6 +652,15 @@ def main() -> None:
             file=sys.stderr,
             flush=True,
         )
+        # The ledger only serves the next round, so it is updated after the map is
+        # out: it took 56-75 s of every update. Its calls count in the next snapshot.
+        if filed:
+            try:
+                ledger = update_ledger(args.model, themes, ledger, filed)
+                with open(args.ledger, "w") as f:
+                    json.dump(ledger, f, ensure_ascii=False)
+            except Exception as e:  # the old ledger still helps
+                print(f"  ledger: {e}", file=sys.stderr, flush=True)
     print("\n" + map_text(themes, ledger), file=sys.stderr)
 
 
