@@ -46,7 +46,7 @@ Flow: two loops. Details, numbers and dead ends: `docs/mindmap.md`.
 3. `replan.py` (slow loop, every ~4.5 min): gemma4:12b sees the whole map and places each new note (theme, existing or new idea, or skip). Limits of 10 themes and 8 ideas per theme, enforced by small merge calls.
 4. `viewer.html`: map + topic ribbon, time slider, live polling.
 
-Status (2026-11-30): mechanics work on the 64-minute recording (159 of 161 notes filed, ~44 s per update, no stale map). Theme quality is below a reference map made from the full transcript: themes freeze early and merges get vague.
+Status (2026-11-30, iteration 3): 3 found, 5 partly, 2 missing against the reference (was 1 / 8 / 1). Earlier: mechanics work on the 64-minute recording (159 of 161 notes filed, ~44 s per update, no stale map). Theme quality is below a reference map made from the full transcript: themes freeze early and merges get vague.
 
 ### Iteration 2: richer input
 The notes lost meaning between windows (the same subject was described differently each time), and the map model saw only labels. Add, in this order:
@@ -58,6 +58,18 @@ The notes lost meaning between windows (the same subject was described different
 Test: both loops in turns as they would run live (notes for 6 windows with the current ledger, then a map update), on the 64-minute recording with gemma4:12b. Score against the reference map by minute overlap per reference theme, and by reading.
 
 Later: re-derive themes every ~15 min from all ideas; split full themes instead of merging.
+
+### Iteration 3: node types and labels that say what was said
+A review of iteration 2: every node was an "idea", so "share the repo" weighed the same as a passing opinion, and labels were headings ("architecture of AI agents") while the claims stayed in the ledger.
+1. **Note types**: the note-taker marks each note as a claim, decision, action (with owner), question, resource (repo, tool, document) or person (who someone is and what they work on).
+2. **Typed ideas**: an idea has one type. In code, a note only joins an idea of its own type; otherwise it becomes a new idea. Merges stay within one type.
+3. **Statement labels**: a new idea's label states what was said and makes sense on its own. Each idea keeps its notes' sentences for the detail panel.
+4. **Viewer**: a type mark on every idea; the detail panel lists each idea's notes and the action owner.
+5. **Ledger, incremental**: the full rewrite slowed updates to 290 s and its summaries drifted to the latest notes. Now one call sees only the themes this update touched, extends their summaries and adds terms; code merges it into the ledger. The glossary only grows, and a heard-as form is kept only if it occurs in the transcript text.
+6. **Ukrainian theme names**, checked in code: a new theme name without Cyrillic is translated by one small call.
+7. **Details on selection** (after review): the ledger call also writes one Ukrainian key point per theme. Selecting a theme shows its key point; selecting an idea shows its statement, type, minutes, owner, notes and the theme's key point. The map itself stays at themes and ideas.
+
+Test: the same 64-minute run and minute-overlap score, plus counts per type and a read of the labels.
 
 ## Decisions
 - No TUI: a native macOS app is next.

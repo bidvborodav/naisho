@@ -43,7 +43,14 @@
   #map .idea text { font-size: 13px; }
   #map .idea.new text { font-weight: 600; }
   #map .min { fill: var(--muted); font: 11px var(--mono); }
-  #map .theme { cursor: pointer; }
+  #map .theme, #map .idea { cursor: pointer; }
+  #map .idea.on text { font-weight: 700; }
+  #map .idea:focus-visible, #map .theme:focus-visible { outline: 2px solid var(--accent); }
+  aside h4 { margin: 6px 0 0; font: 600 13px var(--font); color: var(--muted); }
+  aside .key { margin: 0; font-size: 14px; }
+  aside li .key { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  button.row { all: unset; display: block; cursor: pointer; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; }
+  button.row:hover, button.row:focus-visible { background: var(--bg); }
   #map .theme text { font: 600 14px var(--font-display); fill: #fff; }
   #map .root text { font: 700 16px var(--font-display); }
   #map g.dim { opacity: .22; }
@@ -56,6 +63,10 @@
           border: 1px solid var(--line); color: var(--muted); }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
   .new-badge { color: var(--accent); font-size: 12px; }
+  .type { font: 600 11px/1 var(--font); color: var(--accent); }
+  #map .type { fill: var(--accent); font-weight: 700; }
+  aside .points { margin: 4px 0 0; padding-left: 16px; list-style: disc; gap: 2px; color: var(--muted); font-size: 13px; }
+  .legend { color: var(--muted); font-size: 13px; }
   button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; justify-self: start; }
 
   .ribbon-box { overflow-x: auto; }
@@ -86,6 +97,7 @@
     <label class="file">Open snapshots…<input id="file" type="file" accept=".jsonl,.json"></label>
     <input id="time" type="range" min="0" max="0" value="0" aria-label="Map at this moment of the recording">
     <span id="stat" class="stat"></span>
+    <span class="legend" id="legend"></span>
   </header>
   <p id="empty">Open the snapshots file that <code>replan.py</code> writes, or drop it here.
     For a live view, serve this folder and open <code>viewer.html?src=snapshots.jsonl</code>.</p>
@@ -103,9 +115,15 @@
 let snaps = [];
 let follow = true; // stay on the newest snapshot while live
 let selected = null; // theme name
+let selectedIdea = null; // idea label within the selected theme
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const mm = (m) => `${m}′`;
+// Idea types (replan.py KINDS): a mark before the label; plain claims have none.
+const TYPES = { decision: ["✓", "рішення"], action: ["→", "дія"], question: ["?", "питання"],
+                resource: ["↗", "ресурс"], person: ["●", "людина"] };
+const mark = (type) => TYPES[type]?.[0] ?? "";
+const short = (s, n = 64) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 /** Snapshot nodes -> [{name, color, minutes, ideas: [{label, minutes}]}] */
@@ -113,8 +131,8 @@ function themesOf(s) {
   const toMin = (ts) => [...new Set(ts.map((t) => Math.floor(t / 60)))].sort((a, b) => a - b);
   return s.nodes.filter((n) => n.kind === "theme").map((t, i) => {
     const ideas = s.nodes.filter((n) => n.parent === t.id && n.kind === "idea")
-      .map((n) => ({ label: n.label, minutes: toMin(n.times) }));
-    return { name: t.label, color: `var(--c${(i % 10) + 1})`, ideas,
+      .map((n) => ({ label: n.label, type: n.type, owner: n.owner, points: n.points ?? [], minutes: toMin(n.times) }));
+    return { name: t.label, key: t.key ?? "", color: `var(--c${(i % 10) + 1})`, ideas,
              minutes: [...new Set(ideas.flatMap((x) => x.minutes))].sort((a, b) => a - b) };
   });
 }
@@ -144,7 +162,7 @@ function draw() {
   const before = new Set(i ? themesOf(snaps[i - 1]).flatMap((t) => t.ideas.map((x) => x.label)) : []);
   const now = Math.ceil(s.t1 / 60);
   const total = Math.ceil(snaps.at(-1).t1 / 60);
-  if (selected && !themes.some((t) => t.name === selected)) selected = null;
+  if (selected && !themes.some((t) => t.name === selected)) selected = selectedIdea = null;
   drawMap(themes, before);
   drawRibbon(themes, now, total);
   drawOutline(themes);
@@ -177,15 +195,22 @@ function drawMap(themes, before) {
         const iy = top + k * ROW + ROW / 2, ix = CX + dir * IX, sx = tx + dir * (w / 2 + 10);
         el("path", { class: "edge", stroke: t.color, d: `M${sx},${ty} C${sx + dir * 40},${ty} ${ix - dir * 40},${iy} ${ix - dir * 6},${iy}` }, eg);
         const fresh = before.size && !before.has(idea.label);
-        const ig = el("g", { class: `idea${fresh ? " new" : ""}` }, g);
+        const on = selected === t.name && selectedIdea === idea.label;
+        const ig = el("g", { class: `idea${fresh ? " new" : ""}${on ? " on" : ""}`, tabindex: 0, role: "button", "aria-label": idea.label }, g);
         el("circle", { cx: ix, cy: iy, r: fresh ? 5 : 3.5, fill: fresh ? "var(--accent)" : t.color }, ig);
-        const txt = el("text", { x: ix + dir * 10, y: iy + 4.5, "text-anchor": dir > 0 ? "start" : "end" }, ig, idea.label + "  ");
+        const txt = el("text", { x: ix + dir * 10, y: iy + 4.5, "text-anchor": dir > 0 ? "start" : "end" }, ig);
+        if (mark(idea.type)) el("tspan", { class: "type" }, txt, mark(idea.type) + " ");
+        el("tspan", {}, txt, short(idea.label) + "  ");
         el("tspan", { class: "min" }, txt, idea.minutes.map(mm).join(" "));
+        el("title", {}, ig, idea.label);
+        const open = () => { selected = t.name; selectedIdea = on ? null : idea.label; draw(); };
+        ig.addEventListener("click", open);
+        ig.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
       });
       const tg = el("g", { class: "theme", tabindex: 0, role: "button", "aria-label": t.name }, g);
       el("rect", { x: tx - w / 2 + dir * 10, y: ty - 15, width: w, height: 30, rx: 15, fill: t.color }, tg);
       el("text", { x: tx + dir * 10, y: ty + 5, "text-anchor": "middle" }, tg, t.name);
-      const pick = () => { selected = selected === t.name ? null : t.name; draw(); };
+      const pick = () => { selected = selected === t.name && !selectedIdea ? null : t.name; selectedIdea = null; draw(); };
       tg.addEventListener("click", pick);
       tg.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
       y = bottom + GAP;
@@ -207,7 +232,7 @@ function drawRibbon(themes, now, total) {
     const label = document.createElement("button");
     label.className = "label" + (dim ? " row-dim" : "");
     label.textContent = t.name;
-    label.addEventListener("click", () => { selected = selected === t.name ? null : t.name; draw(); });
+    label.addEventListener("click", () => { selected = selected === t.name ? null : t.name; selectedIdea = null; draw(); });
     r.appendChild(label);
     for (let m = 0; m < total; m++) {
       const c = document.createElement("div");
@@ -228,21 +253,41 @@ function drawRibbon(themes, now, total) {
 
 function drawOutline(themes) {
   $("outline").innerHTML = themes.map((t) => `<details><summary><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</summary>
-    <ul>${t.ideas.map((x) => `<li>${esc(x.label)} <span class="chip">${x.minutes.map(mm).join(" ")}</span></li>`).join("")}</ul></details>`).join("");
+    <ul>${t.ideas.map((x) => `<li>${typeMark(x)}${esc(x.label)} <span class="chip">${x.minutes.map(mm).join(" ")}</span></li>`).join("")}</ul></details>`).join("");
+}
+
+function typeMark(x) {
+  return TYPES[x.type] ? `<span class="type" title="${TYPES[x.type][1]}">${TYPES[x.type][0]} ${TYPES[x.type][1]}</span> ` : "";
 }
 
 function drawPanel(themes, before) {
   const t = themes.find((x) => x.name === selected);
+  const idea = t?.ideas.find((x) => x.label === selectedIdea);
   const fresh = (label) => before.size && !before.has(label) ? ` <span class="new-badge">нове</span>` : "";
-  $("panel").innerHTML = t
-    ? `<h3><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</h3>
-       <ul>${t.ideas.map((x) => `<li>${esc(x.label)}${fresh(x.label)}<br><span class="chip">${x.minutes.map(mm).join(" ")}</span></li>`).join("")}</ul>
-       <button class="link" id="all">Показати всі теми</button>`
-    : `<h3>Теми</h3><ul>${themes.map((x) => `<li><span class="dot" style="background:${x.color}"></span>${esc(x.name)}
-       <span class="stat">· ${x.ideas.length} · ${x.minutes.length ? `${x.minutes[0]}′–${x.minutes.at(-1)}′` : ""}</span></li>`).join("")}</ul>`;
-  $("all")?.addEventListener("click", () => { selected = null; draw(); });
+  const key = (x) => x.key ? `<p class="key">${esc(x.key)}</p>` : "";
+  const dot = (x) => `<span class="dot" style="background:${x.color}"></span>`;
+  const pick = (attr, list, value) => list.map((x, k) => `<li><button class="row" data-${attr}="${k}">${value(x)}</button></li>`).join("");
+  if (idea) {
+    $("panel").innerHTML = `<button class="link" id="back">‹ ${esc(t.name)}</button>
+      ${typeMark(idea)}<h3>${esc(idea.label)}</h3>
+      <div><span class="chip">${idea.minutes.map(mm).join(" ")}</span>${idea.owner ? ` <span class="chip">відповідальний: ${esc(idea.owner)}</span>` : ""}</div>
+      ${idea.points.length ? `<h4>Що прозвучало</h4><ul class="points">${idea.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
+      ${t.key ? `<h4>Головне в темі</h4>${key(t)}` : ""}`;
+  } else if (t) {
+    $("panel").innerHTML = `<h3>${dot(t)}${esc(t.name)}</h3>${key(t)}
+      <ul>${pick("idea", t.ideas, (x) => `${typeMark(x)}${esc(x.label)}${fresh(x.label)} <span class="chip">${x.minutes.map(mm).join(" ")}</span>`)}</ul>
+      <button class="link" id="all">Показати всі теми</button>`;
+  } else {
+    $("panel").innerHTML = `<h3>Теми</h3><ul>${pick("theme", themes, (x) => `${dot(x)}<b>${esc(x.name)}</b>
+      <span class="stat">· ${x.ideas.length} · ${x.minutes.length ? `${x.minutes[0]}′–${x.minutes.at(-1)}′` : ""}</span>${key(x)}`)}</ul>`;
+  }
+  $("all")?.addEventListener("click", () => { selected = selectedIdea = null; draw(); });
+  $("back")?.addEventListener("click", () => { selectedIdea = null; draw(); });
+  $("panel").querySelectorAll("[data-idea]").forEach((b) => b.addEventListener("click", () => { selectedIdea = t.ideas[+b.dataset.idea].label; draw(); }));
+  $("panel").querySelectorAll("[data-theme]").forEach((b) => b.addEventListener("click", () => { selected = themes[+b.dataset.theme].name; draw(); }));
 }
 
+$("legend").textContent = Object.values(TYPES).map(([m, name]) => `${m} ${name}`).join("  ·  ");
 $("time").addEventListener("input", () => { follow = +$("time").value === +$("time").max; draw(); });
 $("file").addEventListener("change", (e) => e.target.files[0]?.text().then(load));
 document.addEventListener("dragover", (e) => e.preventDefault());

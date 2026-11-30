@@ -7,16 +7,24 @@
 // window, so the same subject keeps the same words across windows.
 //
 // Usage: python feed.py in.m4a | ./notes [--ledger ledger.json] [--fallback MODEL] > notes.jsonl
-// Output: {"t0", "t1", "text", "notes": [{"label", "summary"}], "continues", "s", "error"}
+// Output: {"t0", "t1", "text", "notes": [{"label", "summary", "kind", "owner"}], "continues", "s", "error"}
 
 import Foundation
 import FoundationModels
+
+let kinds = ["claim", "decision", "action", "question", "resource", "person"]
 
 @Generable struct Note: Codable {
   @Guide(description: "specific subject, 2-5 word noun phrase")
   var label: String
   @Guide(description: "one sentence: what was said about it")
   var summary: String
+  @Guide(
+    description: "claim: an opinion, fact or experience; decision: something agreed; action: something someone will do; question: an open question; resource: a repo, tool, link or document to look at; person: who a speaker is and what they work on",
+    .anyOf(kinds))
+  var kind: String
+  @Guide(description: "for an action: who will do it, else empty")
+  var owner: String
 }
 
 @Generable struct Notes: Codable {
@@ -31,7 +39,9 @@ let rules = """
   The text is speech recognition of Ukrainian (sometimes Russian) speech: expect wrong words, guess the meaning.
   Note what the fragment is really about: a specific project, tool, problem, idea, decision, question, \
   or who a speaker is and what they work on. Name the actual thing from the fragment, never a \
-  generic category.
+  generic category. The summary says what was said, so it makes sense read on its own.
+  Mark what kind of note it is. When a speaker introduces themselves or their work, that is \
+  a person note.
   When the context names the subject or a term, use those exact words, so the same subject is \
   always described the same way. Write names with the glossary spelling.
   Skip greetings, filler and small talk. Return an empty list if nothing is of substance.
@@ -43,8 +53,11 @@ nonisolated(unsafe) let schema: [String: Any] = [
     "notes": [
       "type": "array", "maxItems": 3,
       "items": [
-        "type": "object", "required": ["label", "summary"],
-        "properties": ["label": ["type": "string"], "summary": ["type": "string"]],
+        "type": "object", "required": ["label", "summary", "kind", "owner"],
+        "properties": [
+          "label": ["type": "string"], "summary": ["type": "string"],
+          "kind": ["type": "string", "enum": kinds], "owner": ["type": "string"],
+        ],
       ],
     ],
     "continues": ["type": "boolean"],
@@ -91,18 +104,32 @@ func ollama(_ model: String, _ prompt: String) async throws -> Notes {
   ])
   let (data, _) = try await URLSession.shared.data(for: req)
   let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+  if let message = reply?["error"] as? String {  // e.g. no memory to load the model
+    throw NSError(domain: "ollama", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+  }
   let content = ((reply?["message"] as? [String: Any])?["content"] as? String) ?? "{}"
   return try JSONDecoder().decode(Notes.self, from: Data(content.utf8))
 }
 
+/// A fresh session per call keeps the 4k context empty.
+func onDevice(_ prompt: String) async throws -> Notes {
+  try await LanguageModelSession(instructions: rules).respond(to: prompt, generating: Notes.self).content
+}
+
+/// On-device first, once more after a pause (failures can be momentary: once it
+/// failed every window for 5 minutes), then the Ollama fallback.
 func take(_ prompt: String, fallback: String?) async throws -> Notes {
   do {
-    // A fresh session per call keeps the 4k context empty.
-    return try await LanguageModelSession(instructions: rules).respond(to: prompt, generating: Notes.self).content
+    return try await onDevice(prompt)
   } catch {
-    guard let fallback else { throw error }
-    FileHandle.standardError.write("  fallback (\(error.localizedDescription.prefix(60)))\n".data(using: .utf8)!)
-    return try await ollama(fallback, prompt)
+    try? await Task.sleep(for: .seconds(2))
+    do {
+      return try await onDevice(prompt)
+    } catch {
+      guard let fallback else { throw error }
+      FileHandle.standardError.write("  fallback (\(error.localizedDescription.prefix(60)))\n".data(using: .utf8)!)
+      return try await ollama(fallback, prompt)
+    }
   }
 }
 

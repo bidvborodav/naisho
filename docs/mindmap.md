@@ -89,6 +89,34 @@ Memory: the 16 GB Mac swapped heavily (6.6 of 8 GB swap) while gemma4:12b (7.9 G
 - Update only the ledger entries of themes touched in that update, extending their summaries instead of replacing them, and only add glossary entries.
 - Require Cyrillic in theme names, checked in code.
 
+## Iteration 3: node types, statement labels, incremental ledger
+
+**What changed:**
+- Every idea has a type: claim, decision, action (with owner), question, resource or person. The note-taker guesses it; the map model sets it, because it reads the Ukrainian text. In code an idea only takes notes of its own type, and merges stay within one type.
+- A new idea's label states what was said and makes sense on its own, instead of naming a topic. Each idea keeps its notes' sentences for the detail panel.
+- The ledger call sees only the themes an update added to and extends their summaries; code merges the answer. The glossary only grows, and a misheard form is kept only if it occurs in the transcript, so a form can no longer be moved to a wrong name.
+- Theme names without Cyrillic are translated by one small call.
+- Viewer: a mark per type, a legend, and a detail panel with each idea's notes. After the run: one Ukrainian key point per theme from the ledger call, and selecting an idea shows its notes, owner and the theme's key point.
+
+**Results:**
+
+| | Iteration 1 | Iteration 2 | Iteration 3 |
+|---|---|---|---|
+| Found / partly / missing | 1 / 8 / 1 | 1 / 6 / 3 | **3 / 5 / 2** |
+| Update time | 44 s median | 72 s → 290 s, 2 timeouts | 130 s median, max 233 s, no timeouts |
+| Idea types | none | none | 41 claims, 12 actions, 4 people, 4 resources, 3 decisions, 2 questions |
+| Theme names in Ukrainian | — | 2 of 10 | 9 of 10 (the tenth is a product name) |
+
+**Better:**
+- Labels read as statements (median 8 words), so a node makes sense on its own. A few are still headings.
+- A person is no longer turned into a company: a self-introduction stays a person, with their employer.
+- Update time stays flat instead of growing.
+
+**Still wrong:**
+- Types are miscalibrated. Self-introductions often become claims, and project descriptions become actions. A catch-all "profiles of participants" idea collects several people.
+- The glossary keeps names that speech recognition got wrong in the same way every time (a product name heard as a similar English phrase): they do occur in the transcript, so the check passes. Only a seeded list of known names can fix those.
+- Foundation Models failed on every window for 5 minutes, and the Ollama fallback failed too (memory), so those minutes have no notes. The note-taker now retries on device once after 2 s and reports Ollama's own error.
+
 ## Why quality is still below the reference
 
 1. **Themes freeze early.** The first update (minute 4) picks broad themes, and later notes keep being filed under them. Stability is good, but the themes never become the meeting's real subjects.
@@ -97,6 +125,8 @@ Memory: the 16 GB Mac swapped heavily (6.6 of 8 GB swap) while gemma4:12b (7.9 G
 
 ## Next steps
 
+- **Seed the glossary** with names the user expects (tools, companies), so consistent mishearings are corrected.
+- **Calibrate types**: a person per speaker introduction, an action only with a future verb and an owner.
 - **Re-derive themes every ~15 minutes** from all idea labels. The model returns theme names plus idea numbers, which is small output, so it cannot copy. Keep a theme name when its ideas stay together, so the map does not jump.
 - **Split instead of merge** when a theme is full: two specific themes beat one vague one.
 - Strip numbers from labels in code.

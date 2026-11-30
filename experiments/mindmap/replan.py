@@ -8,11 +8,15 @@ is accounted for and the answer stays small however big the map grows. (Asking
 the model to rewrite the whole map made it copy the old map once it held ~50
 ideas.)
 
-After each update, one more call refreshes the topic ledger (ledger.json): what
-each theme is about and its key terms, the subject now, and one spelling per
-recurring name with how speech recognition heard it. The map model sees the
-theme summaries; the note-taker reads the ledger before every window, so the
-same subject keeps the same words.
+Each idea has a type (claim, decision, action, question, resource, person) that
+the map model sets, and only takes notes of its type. Its label states what was
+said; it keeps its notes' sentences for the detail panel.
+
+After each update, one more call extends the topic ledger (ledger.json) for the
+themes that update added to: what each theme is about and its key terms, and the
+subject now. The glossary of names only grows, with forms found in the transcript.
+The map model sees the theme summaries; the note-taker reads the ledger before
+every window, so the same subject keeps the same words.
 
 When a theme grows past its limit, one small call merges that theme's ideas;
 when there are too many themes, one call merges themes.
@@ -46,11 +50,21 @@ You get the current map (themes with what they are about, and numbered ideas
 under them) and the new numbered notes. The notes are short English summaries
 written by a small model; each window also has its original Ukrainian speech
 recognition text, which is more reliable when a note seems odd.
-For every new note say where it goes:
+For every new note say what type it is and where it goes:
+- the type, judged from the original text more than from the note's guess:
+  person: a speaker says who they are, where they work or what they build;
+  action: someone will do something (name who); decision: something agreed;
+  question: a question left open or put to the group; resource: a repo, tool,
+  link or document to look at; claim: any other opinion, fact or experience;
 - the theme: an existing theme name, written exactly, or a new theme of 1-4 words
   when no theme fits (there can be at most {MAX_THEMES} themes);
-- the idea: the number of an existing idea the note adds to, or 0 for a new idea;
-- for a new idea, its label: a short, specific phrase of at most 8 words.
+- the idea: the number of an existing idea of the same type that makes the same
+  point, or 0 for a new idea; a person gets one idea for all they said about
+  themselves;
+- for a new idea, its label: a statement of what was said, at most 12 words, that
+  makes sense read on its own: the specific thing and what about it (what it
+  does, what worked, what failed, what was agreed). Never a topic heading. For a
+  person: who they are and what they work on.
 Only for pure small talk, write "-" as the theme. Everything of substance goes on
 the map.
 People come back to subjects: a note may belong to a theme that started long ago.
@@ -59,21 +73,28 @@ Write themes and labels in Ukrainian."""
 
 LEDGER_RULES = f"""You keep the topic ledger of a live meetup: a short memory
 that helps the note-taker describe the same subject the same way every time.
-You get the current mind map, the current ledger and the newest notes with their
-original Ukrainian speech recognition text. Return the updated ledger:
-- for every theme on the map, written exactly as on the map: 1-2 English
-  sentences on what has been said so far, and up to {MAX_TERMS} key terms (tools,
-  products, methods, names) in their correct spelling;
+You get the themes that were just added to, each with its current ledger entry
+and its ideas, the glossary so far, and the newest notes with their original
+Ukrainian speech recognition text. Return:
+- for each of these themes, written exactly as given: its summary in English, at
+  most 3 sentences, covering the whole theme: keep what the current summary says
+  and add what is new; up to {MAX_TERMS} key terms (tools, products, methods)
+  in their correct spelling; and its key point: the main takeaway of the whole
+  theme so far, one Ukrainian sentence a reader understands without the map;
 - now: the subject being discussed at the end of the newest notes, in a few
   English words;
-- glossary: recurring names in their correct spelling, each with the garbled
-  forms speech recognition produced for it in the Ukrainian text. Keep earlier
-  entries; correct them when you know better. At most {MAX_GLOSSARY}."""
+- glossary: only NEW names of tools, products or companies that occur in the
+  Ukrainian text, in their correct spelling, each with the exact forms the text
+  has for it. Never add people's first names. Do not repeat the glossary so far."""
 
 COMPACT_RULES = """You tidy one theme of a mind map in Ukrainian. It has too many
-ideas. Merge ideas that are about the same point, so that at most {n} remain.
-Return the ideas to keep: a short specific label (at most 8 words) and the numbers
-of the old ideas each one replaces. Every old idea must be in exactly one."""
+ideas. Merge only ideas of the same type that make the same point, so that at most
+{n} remain. Return the ideas to keep: a label that states what was said (at most
+12 words, readable on its own) and the numbers of the old ideas each one
+replaces. Every old idea must be in exactly one."""
+
+UKRAINIAN_RULES = """Translate each theme name of a mind map into Ukrainian, 1-4
+words. Keep product names as they are. Return the names in the same order."""
 
 THEME_RULES = """You tidy the themes of a mind map in Ukrainian. There are too many.
 Merge themes about the same subject so that at most {n} remain. Return the themes
@@ -90,14 +111,21 @@ def arr(items: dict) -> dict:
 
 
 STR, INT = {"type": "string"}, {"type": "integer"}
-PLACE_SCHEMA = obj(placements=arr(obj(note=INT, theme=STR, idea=INT, label=STR)))
+KINDS = ("claim", "decision", "action", "question", "resource", "person")
+PLACE_SCHEMA = obj(
+    placements=arr(
+        obj(note=INT, kind={"enum": list(KINDS)}, theme=STR, idea=INT, label=STR)
+    )
+)
 GROUP_SCHEMA = obj(groups=arr(obj(label=STR, replaces=arr(INT))))
 LEDGER_SCHEMA = obj(
     now=STR,
-    themes=arr(obj(name=STR, summary=STR, terms=arr(STR))),
+    themes=arr(obj(name=STR, summary=STR, terms=arr(STR), key=STR)),
     glossary=arr(obj(term=STR, heard_as=arr(STR))),
 )
+NAMES_SCHEMA = obj(names=arr(STR))
 EMPTY_LEDGER = {"now": "", "themes": [], "glossary": []}
+POINTS = 6  # note sentences kept per idea, for the detail panel
 
 
 def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
@@ -125,15 +153,25 @@ def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
 
 
 def clean(label: str) -> str:
-    """Drop idea numbers the model sometimes copies into labels: "X (8, 9)"."""
-    return re.sub(r"\s*\(\d+(?:\s*,\s*\d+)*\)", "", label).strip()
+    """Drop idea numbers the model sometimes copies into labels ("X (8, 9)") and
+    a final full stop."""
+    return re.sub(r"\s*\(\d+(?:\s*,\s*\d+)*\)", "", label).strip().rstrip(".")
 
 
-# The map: [{"name": str, "ideas": [{"label": str, "minutes": [int]}]}]
+# The map: [{"name": str, "ideas": [{"label", "kind", "owner", "minutes": [int],
+#                                     "points": [str]}]}]
 
 
 def numbered_ideas(themes: list[dict]) -> list[dict]:
     return [i for t in themes for i in t["ideas"]]
+
+
+def kind_of(note: dict) -> str:
+    return note.get("kind") if note.get("kind") in KINDS else "claim"
+
+
+def idea_text(n: int, i: dict) -> str:
+    return f"{n}. [{i['kind']}] {i['label']} ({', '.join(map(str, i['minutes']))}′)"
 
 
 def map_text(themes: list[dict], ledger: dict = EMPTY_LEDGER) -> str:
@@ -146,7 +184,7 @@ def map_text(themes: list[dict], ledger: dict = EMPTY_LEDGER) -> str:
         lines.append(f"- {t['name']}" + (f" (about: {summary})" if summary else ""))
         for i in t["ideas"]:
             n += 1
-            lines.append(f"  {n}. {i['label']} ({', '.join(map(str, i['minutes']))}′)")
+            lines.append("  " + idea_text(n, i))
     return "\n".join(lines)
 
 
@@ -164,7 +202,10 @@ def notes_text(windows: list[dict]) -> tuple[str, list[tuple[int, dict]]]:
             lines.append(f"  Ukrainian: «{w['text'][:EXCERPT]}»")
         for n in w["notes"]:
             notes.append((minute(w), n))
-            lines.append(f"  {len(notes)}. {n['label']}: {n['summary']}")
+            owner = f", owner {n['owner']}" if n.get("owner") else ""
+            lines.append(
+                f"  {len(notes)}. [{kind_of(n)}{owner}] {n['label']}: {n['summary']}"
+            )
     return "\n".join(lines), notes
 
 
@@ -175,8 +216,18 @@ def placements(model: str, prompt: str, count: int) -> list[dict]:
     return ask(model, PLACE_RULES, prompt, schema)["placements"]
 
 
+def add_point(idea: dict, note: dict, m: int) -> None:
+    if m not in idea["minutes"]:
+        idea["minutes"].append(m)
+    if note["summary"] not in idea["points"]:
+        idea["points"] = (idea["points"] + [note["summary"]])[-POINTS:]
+    if idea["kind"] == "action" and note.get("owner") and not idea["owner"]:
+        idea["owner"] = note["owner"]
+
+
 def place(model: str, themes: list[dict], ledger: dict, windows: list[dict]) -> int:
-    """File each note into the map. Returns how many notes landed on it."""
+    """File each note into the map. Returns how many notes landed on it; marks the
+    themes it added to as "touched" for the ledger."""
     text, notes = notes_text(windows)
     prompt = f"Current map:\n{map_text(themes, ledger)}\n\nNew notes:\n{text}"
     answer = placements(model, prompt, len(notes))
@@ -188,54 +239,145 @@ def place(model: str, themes: list[dict], ledger: dict, windows: list[dict]) -> 
             model, f"{prompt}\n\nNow place notes {numbers}.", len(missing)
         )
     ideas = numbered_ideas(themes)
+    home = {id(i): t for t in themes for i in t["ideas"]}
     placed = set()
     for p in answer:
         k = p["note"] - 1
         if p["theme"].strip() == "-" or not 0 <= k < len(notes) or k in placed:
             continue
-        m = notes[k][0]
-        if 1 <= p["idea"] <= len(ideas):  # adds to an existing idea
+        m, note = notes[k]
+        kind = p.get("kind") if p.get("kind") in KINDS else kind_of(note)
+        if 1 <= p["idea"] <= len(ideas):
             idea = ideas[p["idea"] - 1]
-            if m not in idea["minutes"]:
-                idea["minutes"].append(m)
-            placed.add(k)
-            continue
-        label, name = clean(p["label"]), p["theme"].strip()
-        if not label or not name:
+            if idea["kind"] == kind:  # an idea only takes notes of its own type
+                add_point(idea, note, m)
+                placed.add(k)
+                home[id(idea)]["touched"] = True
+                continue
+        # A new idea. Without a label of its own (it was meant for an idea of
+        # another type), the note's sentence says what was said.
+        label = clean(p["label"]) or clean(note["summary"])
+        name = p["theme"].strip()
+        if not name and 1 <= p["idea"] <= len(ideas):
+            name = home[id(ideas[p["idea"] - 1])]["name"]
+        if not name:
             continue
         theme = next((t for t in themes if t["name"].lower() == name.lower()), None)
         if theme is None:
             theme = {"name": name, "ideas": []}
             themes.append(theme)
         same = next(
-            (i for i in theme["ideas"] if i["label"].lower() == label.lower()), None
+            (
+                i
+                for i in theme["ideas"]
+                if i["label"].lower() == label.lower()  # same words: one idea
+            ),
+            None,
         )
-        if same:
-            same["minutes"].append(m)
-        else:
-            theme["ideas"].append({"label": label, "minutes": [m]})
+        if same is None:
+            same = {
+                "label": label,
+                "kind": kind,
+                "owner": "",
+                "minutes": [],
+                "points": [],
+            }
+            theme["ideas"].append(same)
+        add_point(same, note, m)
         placed.add(k)
+        theme["touched"] = True
     return len(placed)
+
+
+CYRILLIC = re.compile("[а-яіїєґ]", re.IGNORECASE)
+
+
+def ukrainian_names(model: str, themes: list[dict]) -> None:
+    """Theme names must be Ukrainian; translate the ones that are not."""
+    latin = [t for t in themes if not CYRILLIC.search(t["name"])]
+    if not latin:
+        return
+    names = ask(
+        model,
+        UKRAINIAN_RULES,
+        "\n".join(t["name"] for t in latin),
+        NAMES_SCHEMA,
+    )["names"]
+    taken = {t["name"].lower() for t in themes}
+    for k, t in enumerate(latin[: len(names)]):  # no zip(strict=) on Python 3.9
+        name = names[k].strip()
+        if CYRILLIC.search(name) and name.lower() not in taken:
+            t["name"] = name
+            taken.add(name.lower())
+
+
+def unique(items: list[str]) -> list[str]:
+    seen, out = set(), []
+    for x in items:
+        if x.strip() and x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x.strip())
+    return out
 
 
 def update_ledger(
     model: str, themes: list[dict], ledger: dict, windows: list[dict]
 ) -> dict:
+    """Extend the ledger entries of the themes this update added to (not a rewrite:
+    rewriting it all grew slow and drifted to the latest notes). The glossary only
+    grows, and only with forms that occur in the transcript."""
+    touched = [t for t in themes if t.pop("touched", False)]
+    entries = {e["name"].lower(): e for e in ledger["themes"]}
+    lines = []
+    for t in touched:
+        e = entries.get(t["name"].lower())
+        lines.append(f"- {t['name']}")
+        if e:
+            lines.append(f"  summary so far: {e['summary']}")
+        lines += [f"  [{i['kind']}] {i['label']}" for i in t["ideas"]]
+    known = ", ".join(g["term"] for g in ledger["glossary"]) or "(empty)"
     text, _ = notes_text(windows)
     prompt = (
-        f"Current map:\n{map_text(themes)}\n\n"
-        f"Current ledger:\n{json.dumps(ledger, ensure_ascii=False)}\n\n"
-        f"Newest notes:\n{text}"
+        "Themes just added to:\n" + "\n".join(lines) + f"\n\nGlossary so far: {known}"
+        f"\n\nNewest notes:\n{text}"
     )
     new = ask(model, LEDGER_RULES, prompt, LEDGER_SCHEMA)
-    names = {t["name"].lower() for t in themes}
-    new["themes"] = [
-        {**t, "terms": t["terms"][:MAX_TERMS]}
-        for t in new["themes"]
-        if t["name"].lower() in names
-    ]
-    new["glossary"] = new["glossary"][:MAX_GLOSSARY]
-    return new
+
+    names = {t["name"].lower(): t["name"] for t in touched}
+    for e in new["themes"]:
+        name = names.get(e["name"].strip().lower())
+        if name and e["summary"].strip():
+            old = entries.get(name.lower(), {"terms": []})
+            terms = unique(e["terms"] + old["terms"])[:MAX_TERMS]
+            entries[name.lower()] = {
+                "name": name,
+                "summary": e["summary"],
+                "terms": terms,
+                "key": e["key"].strip() or old.get("key", ""),
+            }
+    on_map = {t["name"].lower() for t in themes}
+
+    heard = " ".join(w.get("text", "") for w in windows).lower()
+    glossary = [dict(g) for g in ledger["glossary"]]
+    by_term = {g["term"].lower(): g for g in glossary}
+    taken = {h.lower() for g in glossary for h in g["heard_as"]}
+    for g in new["glossary"]:
+        term = g["term"].strip()
+        forms = [h for h in unique(g["heard_as"]) if h.lower() in heard]
+        forms = [h for h in forms if h.lower() not in taken]  # never remap a form
+        if not term or not (forms or term.lower() in heard):
+            continue
+        if term.lower() in by_term:
+            by_term[term.lower()]["heard_as"] += forms
+        elif len(glossary) < MAX_GLOSSARY:
+            by_term[term.lower()] = {"term": term, "heard_as": forms}
+            glossary.append(by_term[term.lower()])
+        taken.update(h.lower() for h in forms)
+    return {
+        "now": new["now"] or ledger["now"],
+        "themes": [e for k, e in entries.items() if k in on_map],
+        "glossary": glossary,
+    }
 
 
 def regroup(model: str, rules: str, items: list[str], n: int) -> list[dict]:
@@ -270,6 +412,7 @@ def compact(model: str, themes: list[dict]) -> int:
                 {
                     "name": g["label"] or first["name"],
                     "ideas": [i for k in g["ids"] for i in themes[k]["ideas"]],
+                    "touched": any(themes[k].get("touched") for k in g["ids"]),
                 }
             )
             merges += len(g["ids"]) - 1
@@ -277,13 +420,24 @@ def compact(model: str, themes: list[dict]) -> int:
     for t in themes:
         if len(t["ideas"]) <= MAX_IDEAS:
             continue
-        items = [i["label"] for i in t["ideas"]]
+        items = [f"[{i['kind']}] {i['label']}" for i in t["ideas"]]
         new = []
         for g in regroup(model, COMPACT_RULES, items, MAX_IDEAS - 2):
             old = [t["ideas"][k] for k in g["ids"]]
-            minutes = sorted({m for i in old for m in i["minutes"]})
-            new.append({"label": g["label"] or old[0]["label"], "minutes": minutes})
-            merges += len(g["ids"]) - 1
+            # Merges stay within one type: a mixed group splits by type, and only
+            # the first type gets the new label.
+            for n, kind in enumerate(unique([i["kind"] for i in old])):
+                same = [i for i in old if i["kind"] == kind]
+                new.append(
+                    {
+                        "label": (n == 0 and g["label"]) or same[0]["label"],
+                        "kind": kind,
+                        "owner": next((i["owner"] for i in same if i["owner"]), ""),
+                        "minutes": sorted({m for i in same for m in i["minutes"]}),
+                        "points": [p for i in same for p in i["points"]][-POINTS:],
+                    }
+                )
+                merges += len(same) - 1
         t["ideas"] = new
     return merges
 
@@ -310,8 +464,9 @@ def take_notes(
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
-def to_nodes(themes: list[dict]) -> list[dict]:
-    """The viewer's node list: root -> themes -> ideas."""
+def to_nodes(themes: list[dict], ledger: dict = EMPTY_LEDGER) -> list[dict]:
+    """The viewer's node list: root -> themes (with key point) -> ideas."""
+    key = {e["name"].lower(): e.get("key", "") for e in ledger["themes"]}
     nodes = [{"id": 0, "parent": None, "kind": "root", "label": "Зустріч", "times": []}]
     for t in themes:
         tid = len(nodes)
@@ -322,6 +477,7 @@ def to_nodes(themes: list[dict]) -> list[dict]:
                 "parent": 0,
                 "kind": "theme",
                 "label": t["name"],
+                "key": key.get(t["name"].lower(), ""),
                 "times": [m * 60 for m in minutes],
             }
         )
@@ -331,7 +487,10 @@ def to_nodes(themes: list[dict]) -> list[dict]:
                     "id": len(nodes),
                     "parent": tid,
                     "kind": "idea",
+                    "type": i["kind"],
+                    "owner": i["owner"],
                     "label": i["label"],
+                    "points": i["points"],
                     "times": [m * 60 for m in sorted(set(i["minutes"]))],
                 }
             )
@@ -385,6 +544,7 @@ def main() -> None:
                 placed = place(args.model, themes, ledger, pending)
             if notes and not placed:  # still nothing: keep these notes for next time
                 raise RuntimeError(f"no note of {notes} was filed")
+            ukrainian_names(args.model, themes)
             merges = compact(args.model, themes)
             error = None
             try:
@@ -407,7 +567,7 @@ def main() -> None:
             "notes": notes,
             "error": error,
             "ledger": ledger,
-            "nodes": to_nodes(themes),
+            "nodes": to_nodes(themes, ledger),
         }
         print(json.dumps(snap, ensure_ascii=False), flush=True)
         ideas = len(numbered_ideas(themes))
