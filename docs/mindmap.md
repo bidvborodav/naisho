@@ -2,6 +2,8 @@
 
 Question: can Naisho build a mind map **while** a conversation happens, updated every 30–60 s, fully on device (M1 Pro, 16 GB)?
 
+The POC is finished: lessons and recommendations for the next iterations are in `docs/mindmap-retrospective.md`.
+
 Answer so far: **yes for the mechanics, not yet for the quality.** A live, local, never-stale map works end to end. Its themes are still well below a map made from the full transcript.
 
 Code: `experiments/mindmap/`. Test input: a 64-minute, multi-speaker Ukrainian meetup recording (84 windows of ~45 s). Nothing from the recording is committed.

@@ -46,7 +46,7 @@ Flow: two loops. Details, numbers and dead ends: `docs/mindmap.md`.
 3. `replan.py` (slow loop, every ~4.5 min): gemma4:12b sees the whole map and places each new note (theme, existing or new idea, or skip). Limits of 10 themes and 8 ideas per theme, enforced by small merge calls.
 4. `viewer.html`: map + topic ribbon, time slider, live polling.
 
-Status (2026-11-30, iteration 3): 3 found, 5 partly, 2 missing against the reference (was 1 / 8 / 1). Earlier: mechanics work on the 64-minute recording (159 of 161 notes filed, ~44 s per update, no stale map). Theme quality is below a reference map made from the full transcript: themes freeze early and merges get vague.
+Status (2026-11-30): POC finished; retrospective and next steps in `docs/mindmap-retrospective.md`. Live works from the microphone with 1.5–3 min lag. Iteration 3: 3 found, 5 partly, 2 missing against the reference (was 1 / 8 / 1). Earlier: mechanics work on the 64-minute recording (159 of 161 notes filed, ~44 s per update, no stale map). Theme quality is below a reference map made from the full transcript: themes freeze early and merges get vague.
 
 ### Iteration 2: richer input
 The notes lost meaning between windows (the same subject was described differently each time), and the map model saw only labels. Add, in this order:

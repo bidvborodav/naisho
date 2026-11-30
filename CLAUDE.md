@@ -10,7 +10,7 @@ Fully offline Ukrainian transcription with speaker diarization on an M1 Pro (16 
 
 Today: a Python CLI with a live progress panel. Next: a native macOS app, so don't invest in more terminal UI.
 
-Plan: `PLAN.md`. Measurements: `docs/` (`speed.md`, `accuracy.md`, `short-chunks.md`, `spike.md`, `validation.md`, `mindmap.md`). `docs/poster.png` is the README image.
+Plan: `PLAN.md`. Measurements: `docs/` (`speed.md`, `accuracy.md`, `short-chunks.md`, `spike.md`, `validation.md`, `mindmap.md`, `mindmap-retrospective.md`). `docs/poster.png` is the README image.
 
 Live mind map proof of concept: `experiments/mindmap/`, outside the `naisho` package (`docs/mindmap.md`). Run live with `experiments/mindmap/live.sh` (microphone; or a recording played in real time); on 16 GB use `NOTES_MODEL=gemma4:12b`, because Foundation Models cannot load next to Parakeet and gemma4. Foundation Models takes notes every window; a local Ollama model (gemma4:12b) files them into the map every few minutes as typed ideas (claim, decision, action, question, resource, person) whose labels state what was said, and keeps a topic ledger that the note-taker reads.
 
