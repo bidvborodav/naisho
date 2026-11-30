@@ -7,7 +7,8 @@
 // window, so the same subject keeps the same words across windows.
 //
 // Usage: python feed.py in.m4a | ./notes [--ledger ledger.json] [--fallback MODEL] > notes.jsonl
-// Output: {"t0", "t1", "text", "notes": [{"label", "summary", "kind", "owner"}], "continues", "s", "error"}
+// Output: {"t0", "t1", "text", "notes": [{"label", "summary", "kind", "owner"}], "continues", "s", "error",
+//          "prompt_tokens", "context"}  (on-device tokens: prompt + instructions + schema)
 
 import Foundation
 import FoundationModels
@@ -17,7 +18,7 @@ let kinds = ["claim", "decision", "action", "question", "resource", "person"]
 @Generable struct Note: Codable {
   @Guide(description: "specific subject, 2-5 word noun phrase")
   var label: String
-  @Guide(description: "one sentence: what was said about it")
+  @Guide(description: "one or two sentences with the content itself: what exactly was proposed, decided, asked, claimed or shown, with the options, numbers and reasons given")
   var summary: String
   @Guide(
     description: "claim: an opinion, fact or experience; decision: something agreed; action: something someone will do; question: an open question; resource: a repo, tool, link or document to look at; person: who a speaker is and what they work on",
@@ -39,7 +40,11 @@ let rules = """
   The text is speech recognition of Ukrainian (sometimes Russian) speech: expect wrong words, guess the meaning.
   Note what the fragment is really about: a specific project, tool, problem, idea, decision, question, \
   or who a speaker is and what they work on. Name the actual thing from the fragment, never a \
-  generic category. The summary says what was said, so it makes sense read on its own.
+  generic category.
+  The summary carries the content, so a reader who missed the meetup learns something from it: \
+  which formats were proposed, what the tool does, what went wrong, what the question is. \
+  Never write only that something was discussed, mentioned or talked about.
+  Each note is about something different; do not repeat a note in other words.
   Mark what kind of note it is. When a speaker introduces themselves or their work, that is \
   a person note.
   When the context names the subject or a term, use those exact words, so the same subject is \
@@ -133,6 +138,33 @@ func take(_ prompt: String, fallback: String?) async throws -> Notes {
   }
 }
 
+// MARK: Checks
+
+/// A summary that only says a subject came up, with nothing about what was said.
+func isEmptyTalk(_ summary: String) -> Bool {
+  summary.range(
+    of: #"\b(is|are|was|were) (discussing|talking about|mentioning)\b|\b(discuss(es|ed)?|mention(s|ed)?|talk(s|ed)? about)\b"#,
+    options: [.regularExpression, .caseInsensitive]) != nil
+}
+
+func words(_ s: String) -> Set<String> {
+  Set(s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+}
+
+/// Drops notes that repeat an earlier note of the same window in other words.
+func distinct(_ notes: [Note]) -> [Note] {
+  var kept: [Note] = []
+  for n in notes {
+    let a = words(n.summary)
+    let repeats = kept.contains {
+      let b = words($0.summary)
+      return Double(a.intersection(b).count) / Double(max(1, a.union(b).count)) >= 0.5
+    }
+    if !repeats { kept.append(n) }
+  }
+  return kept
+}
+
 // MARK: Loop
 
 struct Window: Decodable {
@@ -143,6 +175,7 @@ struct Line: Encodable {
   let t0: Double, t1: Double, text: String
   let notes: [Note], continues: Bool
   let s: Double, error: String?
+  let prompt_tokens: Int, context: Int
 }
 
 let args = CommandLine.arguments
@@ -158,16 +191,33 @@ while let raw = readLine() {
   var prompt = readLedger(ledgerPath).map { "\($0.context)\n\n" } ?? ""
   if !previous.isEmpty { prompt += "End of the previous fragment, for context only:\n…\(previous)\n\n" }
   prompt += "New fragment:\n\(w.text)"
+  // Prompt size against the on-device context (4k), to watch as the ledger grows.
+  let model = SystemLanguageModel.default
+  let tokens =
+    (try? await model.tokenCount(for: prompt) + model.tokenCount(for: Instructions(rules))
+      + model.tokenCount(for: Notes.generationSchema)) ?? 0
   let start = ContinuousClock.now
   var out = Notes(notes: [], continues: false)
   var failure: String?
-  do { out = try await take(prompt, fallback: fallback) } catch { failure = "\(error)" }
+  do {
+    out = try await take(prompt, fallback: fallback)
+    if out.notes.contains(where: { isEmptyTalk($0.summary) }) {  // ask once for the content
+      let again = prompt + "\n\nSay what was actually said: the proposals, options, facts or the question itself, not only that it was discussed."
+      if let retry = try? await take(again, fallback: fallback),
+        !retry.notes.contains(where: { isEmptyTalk($0.summary) })
+      {
+        out = retry
+      }
+    }
+    out.notes = distinct(out.notes)
+  } catch { failure = "\(error)" }
   let d = ContinuousClock.now - start
   let s = Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
   previous = String(w.text.suffix(300))
   // Nothing to continue in the first window of a run.
   let continues = out.continues && w.t0 > 0
-  let line = Line(t0: w.t0, t1: w.t1, text: w.text, notes: out.notes, continues: continues, s: s, error: failure)
+  let line = Line(t0: w.t0, t1: w.t1, text: w.text, notes: out.notes, continues: continues, s: s, error: failure,
+    prompt_tokens: tokens, context: model.contextSize)
   print(String(data: try JSONEncoder().encode(line), encoding: .utf8)!)
   fflush(stdout)
   FileHandle.standardError.write(

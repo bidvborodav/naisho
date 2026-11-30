@@ -48,6 +48,8 @@
   #map .idea:focus-visible, #map .theme:focus-visible { outline: 2px solid var(--accent); }
   aside h4 { margin: 6px 0 0; font: 600 13px var(--font); color: var(--muted); }
   aside .key { margin: 0; font-size: 14px; }
+  aside .quotes summary { font: 600 13px var(--font); color: var(--muted); cursor: pointer; }
+  aside .quotes p { margin: 6px 0 0; font-size: 13px; color: var(--muted); max-height: 12em; overflow-y: auto; }
   aside li .key { color: var(--muted); font-size: 13px; margin-top: 2px; }
   button.row { all: unset; display: block; cursor: pointer; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; }
   button.row:hover, button.row:focus-visible { background: var(--bg); }
@@ -131,7 +133,7 @@ function themesOf(s) {
   const toMin = (ts) => [...new Set(ts.map((t) => Math.floor(t / 60)))].sort((a, b) => a - b);
   return s.nodes.filter((n) => n.kind === "theme").map((t, i) => {
     const ideas = s.nodes.filter((n) => n.parent === t.id && n.kind === "idea")
-      .map((n) => ({ label: n.label, type: n.type, owner: n.owner, points: n.points ?? [], minutes: toMin(n.times) }));
+      .map((n) => ({ label: n.label, type: n.type, owner: n.owner, points: n.points ?? [], quotes: n.quotes ?? [], minutes: toMin(n.times) }));
     return { name: t.label, key: t.key ?? "", color: `var(--c${(i % 10) + 1})`, ideas,
              minutes: [...new Set(ideas.flatMap((x) => x.minutes))].sort((a, b) => a - b) };
   });
@@ -272,6 +274,7 @@ function drawPanel(themes, before) {
       ${typeMark(idea)}<h3>${esc(idea.label)}</h3>
       <div><span class="chip">${idea.minutes.map(mm).join(" ")}</span>${idea.owner ? ` <span class="chip">відповідальний: ${esc(idea.owner)}</span>` : ""}</div>
       ${idea.points.length ? `<h4>Що прозвучало</h4><ul class="points">${idea.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
+      ${idea.quotes.length ? `<details class="quotes"><summary>Дослівно (розпізнана мова)</summary>${idea.quotes.map((q) => `<p>${esc(q)}</p>`).join("")}</details>` : ""}
       ${t.key ? `<h4>Головне в темі</h4>${key(t)}` : ""}`;
   } else if (t) {
     $("panel").innerHTML = `<h3>${dot(t)}${esc(t.name)}</h3>${key(t)}

@@ -63,8 +63,10 @@ For every new note say what type it is and where it goes:
   themselves;
 - for a new idea, its label: a statement of what was said, at most 12 words, that
   makes sense read on its own: the specific thing and what about it (what it
-  does, what worked, what failed, what was agreed). Never a topic heading. For a
-  person: who they are and what they work on.
+  does, what worked, what failed, what was agreed). Never a topic heading and
+  never only that something was discussed. For a question: the question itself.
+  For a proposal or decision: what exactly. For a person: who they are and what
+  they work on.
 Only for pure small talk, write "-" as the theme. Everything of substance goes on
 the map.
 People come back to subjects: a note may belong to a theme that started long ago.
@@ -79,8 +81,9 @@ Ukrainian speech recognition text. Return:
 - for each of these themes, written exactly as given: its summary in English, at
   most 3 sentences, covering the whole theme: keep what the current summary says
   and add what is new; up to {MAX_TERMS} key terms (tools, products, methods)
-  in their correct spelling; and its key point: the main takeaway of the whole
-  theme so far, one Ukrainian sentence a reader understands without the map;
+  in their correct spelling; and its key point: one Ukrainian sentence with the
+  most important conclusion, proposal or result in the theme, something a
+  reader can use without the map; never a list of the subjects it covers;
 - now: the subject being discussed at the end of the newest notes, in a few
   English words;
 - glossary: only NEW names of tools, products or companies that occur in the
@@ -126,18 +129,23 @@ LEDGER_SCHEMA = obj(
 NAMES_SCHEMA = obj(names=arr(STR))
 EMPTY_LEDGER = {"now": "", "themes": [], "glossary": []}
 POINTS = 6  # note sentences kept per idea, for the detail panel
+QUOTES = 2  # original window texts kept per idea
 
 
-def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
+NUM_CTX = 8192
+CALLS: list[dict] = []  # per model call since the last snapshot: step, tokens, seconds
+
+
+def ask(model: str, rules: str, prompt: str, schema: dict, step: str = "") -> dict:
     body = {
         "model": model,
         "stream": False,
         "think": False,
         "format": schema,
-        # Prompts stay under ~3k tokens. A small context and keeping the model
-        # loaded avoid unload/reload stalls on a 16 GB Mac.
+        # Prompts stay around 3k tokens (CALLS tracks it). A small context and
+        # keeping the model loaded avoid unload/reload stalls on a 16 GB Mac.
         "keep_alive": "30m",
-        "options": {"temperature": 0, "num_ctx": 8192},
+        "options": {"temperature": 0, "num_ctx": NUM_CTX},
         "messages": [
             {"role": "system", "content": rules},
             {"role": "user", "content": prompt},
@@ -149,7 +157,17 @@ def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
         headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        return json.loads(json.loads(r.read())["message"]["content"])
+        reply = json.loads(r.read())
+    # Ollama cuts a prompt longer than the context without an error: watch it.
+    CALLS.append(
+        {
+            "step": step,
+            "prompt": reply.get("prompt_eval_count", 0),
+            "out": reply.get("eval_count", 0),
+            "s": round(reply.get("total_duration", 0) / 1e9, 1),
+        }
+    )
+    return json.loads(reply["message"]["content"])
 
 
 def clean(label: str) -> str:
@@ -201,7 +219,7 @@ def notes_text(windows: list[dict]) -> tuple[str, list[tuple[int, dict]]]:
         if w.get("text"):
             lines.append(f"  Ukrainian: «{w['text'][:EXCERPT]}»")
         for n in w["notes"]:
-            notes.append((minute(w), n))
+            notes.append((minute(w), {**n, "said": w.get("text", "")}))
             owner = f", owner {n['owner']}" if n.get("owner") else ""
             lines.append(
                 f"  {len(notes)}. [{kind_of(n)}{owner}] {n['label']}: {n['summary']}"
@@ -213,7 +231,7 @@ def placements(model: str, prompt: str, count: int) -> list[dict]:
     """Ask for exactly `count` placements: one per note."""
     schema = json.loads(json.dumps(PLACE_SCHEMA))
     schema["properties"]["placements"].update(minItems=count, maxItems=count)
-    return ask(model, PLACE_RULES, prompt, schema)["placements"]
+    return ask(model, PLACE_RULES, prompt, schema, "place")["placements"]
 
 
 def add_point(idea: dict, note: dict, m: int) -> None:
@@ -223,6 +241,10 @@ def add_point(idea: dict, note: dict, m: int) -> None:
         idea["points"] = (idea["points"] + [note["summary"]])[-POINTS:]
     if idea["kind"] == "action" and note.get("owner") and not idea["owner"]:
         idea["owner"] = note["owner"]
+    # The original words, for when a note lost the content.
+    quotes = idea.setdefault("quotes", [])
+    if note.get("said") and note["said"] not in quotes:
+        idea["quotes"] = (quotes + [note["said"]])[-QUOTES:]
 
 
 def place(model: str, themes: list[dict], ledger: dict, windows: list[dict]) -> int:
@@ -302,6 +324,7 @@ def ukrainian_names(model: str, themes: list[dict]) -> None:
         UKRAINIAN_RULES,
         "\n".join(t["name"] for t in latin),
         NAMES_SCHEMA,
+        "names",
     )["names"]
     taken = {t["name"].lower() for t in themes}
     for k, t in enumerate(latin[: len(names)]):  # no zip(strict=) on Python 3.9
@@ -341,7 +364,7 @@ def update_ledger(
         "Themes just added to:\n" + "\n".join(lines) + f"\n\nGlossary so far: {known}"
         f"\n\nNewest notes:\n{text}"
     )
-    new = ask(model, LEDGER_RULES, prompt, LEDGER_SCHEMA)
+    new = ask(model, LEDGER_RULES, prompt, LEDGER_SCHEMA, "ledger")
 
     names = {t["name"].lower(): t["name"] for t in touched}
     for e in new["themes"]:
@@ -383,7 +406,7 @@ def update_ledger(
 def regroup(model: str, rules: str, items: list[str], n: int) -> list[dict]:
     """Ask the model to merge `items` into at most n groups; checked in code."""
     text = "\n".join(f"{k + 1}. {s}" for k, s in enumerate(items))
-    groups = ask(model, rules.format(n=n), text, GROUP_SCHEMA)["groups"]
+    groups = ask(model, rules.format(n=n), text, GROUP_SCHEMA, "merge")["groups"]
     seen, out = set(), []
     for g in groups:
         ids = [
@@ -435,6 +458,9 @@ def compact(model: str, themes: list[dict]) -> int:
                         "owner": next((i["owner"] for i in same if i["owner"]), ""),
                         "minutes": sorted({m for i in same for m in i["minutes"]}),
                         "points": [p for i in same for p in i["points"]][-POINTS:],
+                        "quotes": [q for i in same for q in i.get("quotes", [])][
+                            -QUOTES:
+                        ],
                     }
                 )
                 merges += len(same) - 1
@@ -491,6 +517,7 @@ def to_nodes(themes: list[dict], ledger: dict = EMPTY_LEDGER) -> list[dict]:
                     "owner": i["owner"],
                     "label": i["label"],
                     "points": i["points"],
+                    "quotes": i.get("quotes", []),
                     "times": [m * 60 for m in sorted(set(i["minutes"]))],
                 }
             )
@@ -567,14 +594,27 @@ def main() -> None:
             "notes": notes,
             "error": error,
             "ledger": ledger,
+            "calls": CALLS[:],
+            # The note-taker's largest prompt in on-device tokens, and its context.
+            "notes_prompt": max((b.get("prompt_tokens", 0) for b in block), default=0),
+            "notes_context": max((b.get("context", 0) for b in block), default=0),
             "nodes": to_nodes(themes, ledger),
         }
+        biggest = max((c["prompt"] for c in CALLS), default=0)
+        CALLS.clear()
+        near = biggest > 0.8 * NUM_CTX or (
+            snap["notes_prompt"] > 0.8 * snap["notes_context"] > 0
+        )
         print(json.dumps(snap, ensure_ascii=False), flush=True)
         ideas = len(numbered_ideas(themes))
         print(
             f"[{int(w['t1'] // 60)}m] {took:.0f}s, {len(themes)} themes, {ideas} ideas,"
             f" filed {placed}/{notes} notes, {merges} merges,"
-            f" glossary {len(ledger['glossary'])}, now: {ledger['now'][:50]}"
+            f" glossary {len(ledger['glossary'])},"
+            f" prompt max {biggest}/{NUM_CTX} tok,"
+            f" notes {snap['notes_prompt']}/{snap['notes_context']} tok"
+            + (" WARN prompt near context" if near else "")
+            + f", now: {ledger['now'][:40]}"
             + (f" ERR {error[:80]}" if error else ""),
             file=sys.stderr,
             flush=True,
