@@ -59,6 +59,36 @@ Memory: the 16 GB Mac swapped heavily (6.6 of 8 GB swap) while gemma4:12b (7.9 G
 | Placement with a yes/no `skip` field | The model set `skip: true` for every note while filling in a correct placement. Skipping is now written as theme `-`, and an update that files nothing retries once and otherwise keeps its notes for the next update. |
 | Model downloads | Ollama's pull timed out on a broken IPv6 route; fetching the same blobs over IPv4 with SHA-256 checks worked. |
 
+## Iteration 2: topic ledger, original excerpts, glossary, continuity
+
+**What changed:**
+- The map loop keeps a ledger: an English summary and key terms per theme, the subject now, and a glossary of names with how they were misheard. The note-taker reads it before every window.
+- The map model gets each window's Ukrainian text and a "continues" mark next to its notes.
+- The test now runs both loops in turns, because they feed each other.
+
+**Score against the reference** by minute overlap per reference theme (found ≥ 0.4, partly 0.2–0.4):
+
+| | Iteration 1 | Iteration 2 |
+|---|---|---|
+| Found / partly / missing | 1 / 8 / 1 | 1 / 6 / 3 |
+| Notes filed | 159 of 161 | 186 of 192 |
+| Update time | 44 s median | 72 s → 290 s, growing |
+| Note time (Foundation Models) | 3.4 s | 5.7 s |
+
+**Better:**
+- Notes keep a subject's words across windows. A discussion that iteration 1 noted as "updating metrics/data" is now noted as skill updates.
+- The "subject now" line tracked the meeting correctly almost all the way through.
+- Several subjects now form one theme each, where before they were spread across three.
+
+**Worse:**
+- The ledger is rewritten in full every update. It slowed from 72 to 290 s and timed out twice, the same failure the full-map rewrite had.
+- Theme summaries describe the latest notes rather than the whole theme, which misleads placement.
+- 8 of 10 theme names came out in English, because the notes and summaries the model reads are English.
+
+**Next:**
+- Update only the ledger entries of themes touched in that update, extending their summaries instead of replacing them, and only add glossary entries.
+- Require Cyrillic in theme names, checked in code.
+
 ## Why quality is still below the reference
 
 1. **Themes freeze early.** The first update (minute 4) picks broad themes, and later notes keep being filed under them. Stability is good, but the themes never become the meeting's real subjects.

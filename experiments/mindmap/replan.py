@@ -1,35 +1,52 @@
 """Slow loop: file the newest notes into the mind map every few minutes.
 
 The fast loop (notes.swift) only takes notes. Here a larger local model sees the
-whole current map and the notes since the last update, and says where each new
-note goes: which theme and which idea (existing or new); small talk is skipped.
-Code applies that, so every note is accounted for and the answer stays small
-however big the map grows. (Asking the model to rewrite the whole map instead
-made it copy the old map once it held ~50 ideas.)
+whole current map and the notes since the last update, each window with its
+original Ukrainian text, and says where each note goes: which theme and which
+idea (existing or new); small talk is skipped. Code applies that, so every note
+is accounted for and the answer stays small however big the map grows. (Asking
+the model to rewrite the whole map made it copy the old map once it held ~50
+ideas.)
+
+After each update, one more call refreshes the topic ledger (ledger.json): what
+each theme is about and its key terms, the subject now, and one spelling per
+recurring name with how speech recognition heard it. The map model sees the
+theme summaries; the note-taker reads the ledger before every window, so the
+same subject keeps the same words.
 
 When a theme grows past its limit, one small call merges that theme's ideas;
-when there are too many themes, one call merges themes. Seeing the whole map is
-what files a return to an earlier subject under the right theme.
+when there are too many themes, one call merges themes.
 
-Replays a finished notes log as if live, one update every N windows, and prints
-viewer snapshots (one JSON line per update).
-Usage: python replan.py notes.jsonl --model gemma4:12b [--every 6] > snapshots.jsonl
+Test mode runs both loops in turns, as they would run live: notes for N windows
+with the current ledger, then a map update.
+  python replan.py feed.jsonl --notes-bin ./notes [--fallback gemma3:4b] > snaps.jsonl
+Replay mode files a finished notes log (no ledger feedback to the notes):
+  python replan.py notes.jsonl > snapshots.jsonl
 """
+
+from __future__ import annotations  # runs on the system Python 3.9 too
 
 import argparse
 import json
+import re
+import subprocess
 import sys
 import time
 import urllib.request
 
 MAX_THEMES, MAX_IDEAS = 10, 8
+MAX_TERMS, MAX_GLOSSARY = 6, 30
+EXCERPT = 700  # characters of original text per window
 TIMEOUT = 240  # seconds per request
 
 # Skipping is written as theme "-": a separate yes/no "skip" field was answered
 # "true" for every note while the placement itself was filled in correctly.
 PLACE_RULES = f"""You keep the mind map of a live meetup that is still going on.
-You get the current map (themes, and numbered ideas under them) and new numbered
-notes (minute, subject, what was said). For every new note say where it goes:
+You get the current map (themes with what they are about, and numbered ideas
+under them) and the new numbered notes. The notes are short English summaries
+written by a small model; each window also has its original Ukrainian speech
+recognition text, which is more reliable when a note seems odd.
+For every new note say where it goes:
 - the theme: an existing theme name, written exactly, or a new theme of 1-4 words
   when no theme fits (there can be at most {MAX_THEMES} themes);
 - the idea: the number of an existing idea the note adds to, or 0 for a new idea;
@@ -37,7 +54,21 @@ notes (minute, subject, what was said). For every new note say where it goes:
 Only for pure small talk, write "-" as the theme. Everything of substance goes on
 the map.
 People come back to subjects: a note may belong to a theme that started long ago.
+A window marked "continues" is still on the subject of the window before it.
 Write themes and labels in Ukrainian."""
+
+LEDGER_RULES = f"""You keep the topic ledger of a live meetup: a short memory
+that helps the note-taker describe the same subject the same way every time.
+You get the current mind map, the current ledger and the newest notes with their
+original Ukrainian speech recognition text. Return the updated ledger:
+- for every theme on the map, written exactly as on the map: 1-2 English
+  sentences on what has been said so far, and up to {MAX_TERMS} key terms (tools,
+  products, methods, names) in their correct spelling;
+- now: the subject being discussed at the end of the newest notes, in a few
+  English words;
+- glossary: recurring names in their correct spelling, each with the garbled
+  forms speech recognition produced for it in the Ukrainian text. Keep earlier
+  entries; correct them when you know better. At most {MAX_GLOSSARY}."""
 
 COMPACT_RULES = """You tidy one theme of a mind map in Ukrainian. It has too many
 ideas. Merge ideas that are about the same point, so that at most {n} remain.
@@ -61,6 +92,12 @@ def arr(items: dict) -> dict:
 STR, INT = {"type": "string"}, {"type": "integer"}
 PLACE_SCHEMA = obj(placements=arr(obj(note=INT, theme=STR, idea=INT, label=STR)))
 GROUP_SCHEMA = obj(groups=arr(obj(label=STR, replaces=arr(INT))))
+LEDGER_SCHEMA = obj(
+    now=STR,
+    themes=arr(obj(name=STR, summary=STR, terms=arr(STR))),
+    glossary=arr(obj(term=STR, heard_as=arr(STR))),
+)
+EMPTY_LEDGER = {"now": "", "themes": [], "glossary": []}
 
 
 def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
@@ -69,7 +106,7 @@ def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
         "stream": False,
         "think": False,
         "format": schema,
-        # Prompts stay under ~2k tokens. A small context and keeping the model
+        # Prompts stay under ~3k tokens. A small context and keeping the model
         # loaded avoid unload/reload stalls on a 16 GB Mac.
         "keep_alive": "30m",
         "options": {"temperature": 0, "num_ctx": 8192},
@@ -87,6 +124,11 @@ def ask(model: str, rules: str, prompt: str, schema: dict) -> dict:
         return json.loads(json.loads(r.read())["message"]["content"])
 
 
+def clean(label: str) -> str:
+    """Drop idea numbers the model sometimes copies into labels: "X (8, 9)"."""
+    return re.sub(r"\s*\(\d+(?:\s*,\s*\d+)*\)", "", label).strip()
+
+
 # The map: [{"name": str, "ideas": [{"label": str, "minutes": [int]}]}]
 
 
@@ -94,42 +136,71 @@ def numbered_ideas(themes: list[dict]) -> list[dict]:
     return [i for t in themes for i in t["ideas"]]
 
 
-def map_text(themes: list[dict]) -> str:
+def map_text(themes: list[dict], ledger: dict = EMPTY_LEDGER) -> str:
     if not themes:
         return "(empty)"
+    about = {t["name"].lower(): t["summary"] for t in ledger["themes"]}
     n, lines = 0, []
     for t in themes:
-        lines.append(f"- {t['name']}")
+        summary = about.get(t["name"].lower())
+        lines.append(f"- {t['name']}" + (f" (about: {summary})" if summary else ""))
         for i in t["ideas"]:
             n += 1
             lines.append(f"  {n}. {i['label']} ({', '.join(map(str, i['minutes']))}′)")
     return "\n".join(lines)
 
 
-def notes_list(windows: list[dict]) -> list[tuple[int, dict]]:
-    return [(int(w["t0"] // 60), n) for w in windows for n in w["notes"]]
+def minute(w: dict) -> int:
+    return int(w["t0"] // 60)
 
 
-def place(model: str, themes: list[dict], notes: list[tuple[int, dict]]) -> int:
+def notes_text(windows: list[dict]) -> tuple[str, list[tuple[int, dict]]]:
+    """Numbered notes grouped by window, each window with its original text."""
+    lines, notes = [], []
+    for w in windows:
+        mark = ", continues" if w.get("continues") else ""
+        lines.append(f"Window {minute(w)}′{mark}")
+        if w.get("text"):
+            lines.append(f"  Ukrainian: «{w['text'][:EXCERPT]}»")
+        for n in w["notes"]:
+            notes.append((minute(w), n))
+            lines.append(f"  {len(notes)}. {n['label']}: {n['summary']}")
+    return "\n".join(lines), notes
+
+
+def placements(model: str, prompt: str, count: int) -> list[dict]:
+    """Ask for exactly `count` placements: one per note."""
+    schema = json.loads(json.dumps(PLACE_SCHEMA))
+    schema["properties"]["placements"].update(minItems=count, maxItems=count)
+    return ask(model, PLACE_RULES, prompt, schema)["placements"]
+
+
+def place(model: str, themes: list[dict], ledger: dict, windows: list[dict]) -> int:
     """File each note into the map. Returns how many notes landed on it."""
-    text = "\n".join(
-        f"{k + 1}. {m}′ {n['label']}: {n['summary']}" for k, (m, n) in enumerate(notes)
-    )
-    prompt = f"Current map:\n{map_text(themes)}\n\nNew notes:\n{text}"
+    text, notes = notes_text(windows)
+    prompt = f"Current map:\n{map_text(themes, ledger)}\n\nNew notes:\n{text}"
+    answer = placements(model, prompt, len(notes))
+    seen = {p["note"] - 1 for p in answer}
+    missing = [k for k in range(len(notes)) if k not in seen]
+    if missing:  # it sometimes stops after a few notes: ask once for the rest
+        numbers = ", ".join(str(k + 1) for k in missing)
+        answer += placements(
+            model, f"{prompt}\n\nNow place notes {numbers}.", len(missing)
+        )
     ideas = numbered_ideas(themes)
     placed = set()
-    for p in ask(model, PLACE_RULES, prompt, PLACE_SCHEMA)["placements"]:
+    for p in answer:
         k = p["note"] - 1
         if p["theme"].strip() == "-" or not 0 <= k < len(notes) or k in placed:
             continue
-        minute = notes[k][0]
+        m = notes[k][0]
         if 1 <= p["idea"] <= len(ideas):  # adds to an existing idea
             idea = ideas[p["idea"] - 1]
-            if minute not in idea["minutes"]:
-                idea["minutes"].append(minute)
+            if m not in idea["minutes"]:
+                idea["minutes"].append(m)
             placed.add(k)
             continue
-        label, name = p["label"].strip(), p["theme"].strip()
+        label, name = clean(p["label"]), p["theme"].strip()
         if not label or not name:
             continue
         theme = next((t for t in themes if t["name"].lower() == name.lower()), None)
@@ -140,11 +211,31 @@ def place(model: str, themes: list[dict], notes: list[tuple[int, dict]]) -> int:
             (i for i in theme["ideas"] if i["label"].lower() == label.lower()), None
         )
         if same:
-            same["minutes"].append(minute)
+            same["minutes"].append(m)
         else:
-            theme["ideas"].append({"label": label, "minutes": [minute]})
+            theme["ideas"].append({"label": label, "minutes": [m]})
         placed.add(k)
     return len(placed)
+
+
+def update_ledger(
+    model: str, themes: list[dict], ledger: dict, windows: list[dict]
+) -> dict:
+    text, _ = notes_text(windows)
+    prompt = (
+        f"Current map:\n{map_text(themes)}\n\n"
+        f"Current ledger:\n{json.dumps(ledger, ensure_ascii=False)}\n\n"
+        f"Newest notes:\n{text}"
+    )
+    new = ask(model, LEDGER_RULES, prompt, LEDGER_SCHEMA)
+    names = {t["name"].lower() for t in themes}
+    new["themes"] = [
+        {**t, "terms": t["terms"][:MAX_TERMS]}
+        for t in new["themes"]
+        if t["name"].lower() in names
+    ]
+    new["glossary"] = new["glossary"][:MAX_GLOSSARY]
+    return new
 
 
 def regroup(model: str, rules: str, items: list[str], n: int) -> list[dict]:
@@ -156,9 +247,9 @@ def regroup(model: str, rules: str, items: list[str], n: int) -> list[dict]:
         ids = [
             r - 1 for r in g["replaces"] if 0 < r <= len(items) and r - 1 not in seen
         ]
-        if ids and g["label"].strip():
+        if ids and clean(g["label"]):
             seen.update(ids)
-            out.append({"label": g["label"].strip(), "ids": ids})
+            out.append({"label": clean(g["label"]), "ids": ids})
     for k in range(len(items)):  # anything the model forgot stays as it was
         if k not in seen:
             out.append({"label": None, "ids": [k]})
@@ -197,6 +288,28 @@ def compact(model: str, themes: list[dict]) -> int:
     return merges
 
 
+def take_notes(
+    notes_bin: str,
+    ledger_path: str,
+    fallback: str | None,
+    windows: list[dict],
+    before: dict | None,
+) -> list[dict]:
+    """Run the note-taker on these windows; it reads the current ledger."""
+    cmd = [notes_bin, "--ledger", ledger_path] + (
+        ["--fallback", fallback] if fallback else []
+    )
+    lines = "\n".join(json.dumps(w, ensure_ascii=False) for w in windows) + "\n"
+    if before:  # the note-taker restarts per batch: give it the window before
+        lines = (
+            json.dumps({**before, "context_only": True}, ensure_ascii=False)
+            + "\n"
+            + lines
+        )
+    out = subprocess.run(cmd, input=lines, capture_output=True, text=True, timeout=900)
+    return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+
+
 def to_nodes(themes: list[dict]) -> list[dict]:
     """The viewer's node list: root -> themes -> ideas."""
     nodes = [{"id": 0, "parent": None, "kind": "root", "label": "Зустріч", "times": []}]
@@ -227,51 +340,86 @@ def to_nodes(themes: list[dict]) -> list[dict]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("notes", type=argparse.FileType())
+    ap.add_argument(
+        "source", type=argparse.FileType(), help="feed.jsonl, or notes.jsonl to replay"
+    )
     ap.add_argument("--model", default="gemma4:12b")
     ap.add_argument("--every", type=int, default=6, help="update every N windows")
+    ap.add_argument("--notes-bin", help="note-taker binary: run both loops in turns")
+    ap.add_argument(
+        "--fallback", help="Ollama model for notes Foundation Models refuses"
+    )
+    ap.add_argument("--ledger", default="ledger.json")
+    ap.add_argument("--notes-out", help="also write the notes taken here")
     args = ap.parse_args()
 
-    windows = [json.loads(line) for line in args.notes if line.strip()]
+    source = [json.loads(line) for line in args.source if line.strip()]
+    notes_out = open(args.notes_out, "w") if args.notes_out else None
     themes: list[dict] = []
-    done = 0  # windows already filed
-    stops = list(range(args.every, len(windows), args.every)) + [len(windows)]
+    ledger = dict(EMPTY_LEDGER)
+    with open(args.ledger, "w") as f:
+        json.dump(ledger, f)
+    pending: list[dict] = []  # windows with notes not yet on the map
+    start = 0
+    stops = list(range(args.every, len(source), args.every)) + [len(source)]
     for k in stops:
-        notes = notes_list(windows[done:k])
+        block, before = source[start:k], (source[start - 1] if start else None)
+        start = k
+        fast_s = 0.0
+        if args.notes_bin:
+            block = take_notes(
+                args.notes_bin, args.ledger, args.fallback, block, before
+            )
+            fast_s = max((w["s"] for w in block), default=0.0)
+            if notes_out:
+                for w in block:
+                    notes_out.write(json.dumps(w, ensure_ascii=False) + "\n")
+                notes_out.flush()
+        pending += block
+        notes = sum(len(w["notes"]) for w in pending)
         tick = time.monotonic()
         placed = merges = 0
         try:
-            placed = place(args.model, themes, notes)
+            placed = place(args.model, themes, ledger, pending)
             if notes and not placed:  # nothing filed: try once more
-                placed = place(args.model, themes, notes)
+                placed = place(args.model, themes, ledger, pending)
             if notes and not placed:  # still nothing: keep these notes for next time
-                raise RuntimeError(f"no note of {len(notes)} was filed")
+                raise RuntimeError(f"no note of {notes} was filed")
             merges = compact(args.model, themes)
-            done, error = k, None
+            error = None
+            try:
+                ledger = update_ledger(args.model, themes, ledger, pending)
+                with open(args.ledger, "w") as f:
+                    json.dump(ledger, f, ensure_ascii=False)
+            except Exception as e:  # the old ledger still helps
+                error = f"ledger: {e}"
+            pending = []
         except Exception as e:  # keep the map; these notes go into the next update
             error = str(e)
         took = time.monotonic() - tick
-        w = windows[k - 1]
+        w = source[k - 1]
         snap = {
             "t0": w["t0"],
             "t1": w["t1"],
-            "fast_s": 0,
+            "fast_s": round(fast_s, 1),
             "slow_s": round(took, 1),
             "placed": placed,
-            "notes": len(notes),
+            "notes": notes,
             "error": error,
+            "ledger": ledger,
             "nodes": to_nodes(themes),
         }
         print(json.dumps(snap, ensure_ascii=False), flush=True)
         ideas = len(numbered_ideas(themes))
         print(
             f"[{int(w['t1'] // 60)}m] {took:.0f}s, {len(themes)} themes, {ideas} ideas,"
-            f" filed {placed}/{len(notes)} notes, {merges} merges"
+            f" filed {placed}/{notes} notes, {merges} merges,"
+            f" glossary {len(ledger['glossary'])}, now: {ledger['now'][:50]}"
             + (f" ERR {error[:80]}" if error else ""),
             file=sys.stderr,
             flush=True,
         )
-    print("\n" + map_text(themes), file=sys.stderr)
+    print("\n" + map_text(themes, ledger), file=sys.stderr)
 
 
 if __name__ == "__main__":

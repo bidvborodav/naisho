@@ -1,9 +1,13 @@
 // Fast loop: one note line per window, from feed.py JSON lines on stdin.
 // Foundation Models writes short English notes (its strongest language); it
-// never edits the map. replan.py turns the whole notes log into the map.
+// never edits the map. replan.py files the notes into the map.
 //
-// Usage: python feed.py in.m4a | ./notes [--fallback MODEL] > notes.jsonl
-// Output: {"t0", "t1", "notes": [{"label", "summary"}], "s", "error"}
+// With --ledger, the topic ledger that replan.py keeps (what each theme is
+// about, the subject now, one spelling per recurring name) is read before every
+// window, so the same subject keeps the same words across windows.
+//
+// Usage: python feed.py in.m4a | ./notes [--ledger ledger.json] [--fallback MODEL] > notes.jsonl
+// Output: {"t0", "t1", "text", "notes": [{"label", "summary"}], "continues", "s", "error"}
 
 import Foundation
 import FoundationModels
@@ -18,26 +22,63 @@ import FoundationModels
 @Generable struct Notes: Codable {
   @Guide(description: "the subjects of substance in this fragment, usually one or two", .maximumCount(3))
   var notes: [Note]
+  @Guide(description: "true if the fragment is still about the same subject as the previous fragment")
+  var continues: Bool
 }
 
 let rules = """
   You take notes on a live meetup, one fragment at a time, in English.
   The text is speech recognition of Ukrainian (sometimes Russian) speech: expect wrong words, guess the meaning.
   Note what the fragment is really about: a specific project, tool, problem, idea, decision, question, \
-  or who a speaker is and what they work on. Be specific: "invoice parsing script", not "AI".
+  or who a speaker is and what they work on. Name the actual thing from the fragment, never a \
+  generic category.
+  When the context names the subject or a term, use those exact words, so the same subject is \
+  always described the same way. Write names with the glossary spelling.
   Skip greetings, filler and small talk. Return an empty list if nothing is of substance.
   """
 
 nonisolated(unsafe) let schema: [String: Any] = [
-  "type": "object", "required": ["notes"],
-  "properties": ["notes": [
-    "type": "array", "maxItems": 3,
-    "items": [
-      "type": "object", "required": ["label", "summary"],
-      "properties": ["label": ["type": "string"], "summary": ["type": "string"]],
+  "type": "object", "required": ["notes", "continues"],
+  "properties": [
+    "notes": [
+      "type": "array", "maxItems": 3,
+      "items": [
+        "type": "object", "required": ["label", "summary"],
+        "properties": ["label": ["type": "string"], "summary": ["type": "string"]],
+      ],
     ],
-  ]],
+    "continues": ["type": "boolean"],
+  ],
 ]
+
+// MARK: Topic ledger (written by replan.py)
+
+struct Ledger: Decodable {
+  struct Theme: Decodable { let name: String; let summary: String; let terms: [String] }
+  struct Term: Decodable { let term: String; let heard_as: [String] }
+  let now: String
+  let themes: [Theme]
+  let glossary: [Term]
+
+  /// Compact context for a 4k-token model.
+  var context: String {
+    var lines = ["Discussed so far:"]
+    lines += themes.map { "- \($0.summary)" + ($0.terms.isEmpty ? "" : " (\($0.terms.joined(separator: ", ")))") }
+    if !glossary.isEmpty {
+      lines.append("Glossary (spelling, then how speech recognition may hear it):")
+      lines += glossary.map { "- \($0.term)" + ($0.heard_as.isEmpty ? "" : ": \($0.heard_as.joined(separator: ", "))") }
+    }
+    if !now.isEmpty { lines.append("Subject right before this fragment: \(now)") }
+    return lines.joined(separator: "\n")
+  }
+}
+
+func readLedger(_ path: String?) -> Ledger? {
+  guard let path, let data = FileManager.default.contents(atPath: path) else { return nil }
+  return try? JSONDecoder().decode(Ledger.self, from: data)
+}
+
+// MARK: Models
 
 /// Used when Foundation Models refuses (guardrail) or fails.
 func ollama(_ model: String, _ prompt: String) async throws -> Notes {
@@ -65,23 +106,44 @@ func take(_ prompt: String, fallback: String?) async throws -> Notes {
   }
 }
 
-struct Window: Decodable { let t0: Double; let t1: Double; let text: String }
-struct Line: Encodable { let t0: Double; let t1: Double; let notes: [Note]; let s: Double; let error: String? }
+// MARK: Loop
+
+struct Window: Decodable {
+  let t0: Double, t1: Double, text: String
+  let context_only: Bool?  // the window before this batch: read, but take no notes
+}
+struct Line: Encodable {
+  let t0: Double, t1: Double, text: String
+  let notes: [Note], continues: Bool
+  let s: Double, error: String?
+}
 
 let args = CommandLine.arguments
 let fallback = args.firstIndex(of: "--fallback").map { args[$0 + 1] }
+let ledgerPath = args.firstIndex(of: "--ledger").map { args[$0 + 1] }
 var previous = ""
 while let raw = readLine() {
   guard let w = try? JSONDecoder().decode(Window.self, from: Data(raw.utf8)) else { continue }
-  let context = previous.isEmpty ? "" : "End of the previous fragment, for context only:\n…\(previous)\n\n"
+  if w.context_only == true {
+    previous = String(w.text.suffix(300))
+    continue
+  }
+  var prompt = readLedger(ledgerPath).map { "\($0.context)\n\n" } ?? ""
+  if !previous.isEmpty { prompt += "End of the previous fragment, for context only:\n…\(previous)\n\n" }
+  prompt += "New fragment:\n\(w.text)"
   let start = ContinuousClock.now
-  var notes: [Note] = []
+  var out = Notes(notes: [], continues: false)
   var failure: String?
-  do { notes = try await take("\(context)New fragment:\n\(w.text)", fallback: fallback).notes } catch { failure = "\(error)" }
+  do { out = try await take(prompt, fallback: fallback) } catch { failure = "\(error)" }
   let d = ContinuousClock.now - start
   let s = Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
   previous = String(w.text.suffix(300))
-  print(String(data: try JSONEncoder().encode(Line(t0: w.t0, t1: w.t1, notes: notes, s: s, error: failure)), encoding: .utf8)!)
+  // Nothing to continue in the first window of a run.
+  let continues = out.continues && w.t0 > 0
+  let line = Line(t0: w.t0, t1: w.t1, text: w.text, notes: out.notes, continues: continues, s: s, error: failure)
+  print(String(data: try JSONEncoder().encode(line), encoding: .utf8)!)
   fflush(stdout)
-  FileHandle.standardError.write("[\(Int(w.t0 / 60))m] \(String(format: "%.1f", s))s \(notes.map(\.label).joined(separator: " | "))\n".data(using: .utf8)!)
+  FileHandle.standardError.write(
+    "[\(Int(w.t0 / 60))m] \(String(format: "%.1f", s))s \(out.continues ? "↺ " : "")\(out.notes.map(\.label).joined(separator: " | "))\n"
+      .data(using: .utf8)!)
 }

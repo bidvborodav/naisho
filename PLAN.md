@@ -48,7 +48,16 @@ Flow: two loops. Details, numbers and dead ends: `docs/mindmap.md`.
 
 Status (2026-11-30): mechanics work on the 64-minute recording (159 of 161 notes filed, ~44 s per update, no stale map). Theme quality is below a reference map made from the full transcript: themes freeze early and merges get vague.
 
-Next: re-derive themes every ~15 min from all ideas; split full themes instead of merging.
+### Iteration 2: richer input
+The notes lost meaning between windows (the same subject was described differently each time), and the map model saw only labels. Add, in this order:
+1. **Topic ledger** (`ledger.json`): after each map update, one extra call writes 1–2 English sentences and key terms per theme, plus the subject being discussed now. Both loops read it: the note-taker gets it as context, and the map model sees each theme's summary.
+2. **Original excerpts**: the map model gets each window's Ukrainian text next to its English notes.
+3. **Glossary**: the ledger keeps one spelling per recurring name, with how speech recognition heard it; the note-taker uses those spellings.
+4. **Continuity**: the note-taker says whether a window continues the previous subject.
+
+Test: both loops in turns as they would run live (notes for 6 windows with the current ledger, then a map update), on the 64-minute recording with gemma4:12b. Score against the reference map by minute overlap per reference theme, and by reading.
+
+Later: re-derive themes every ~15 min from all ideas; split full themes instead of merging.
 
 ## Decisions
 - No TUI: a native macOS app is next.
