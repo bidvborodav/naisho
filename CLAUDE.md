@@ -10,7 +10,9 @@ Fully offline Ukrainian transcription with speaker diarization on an M1 Pro (16 
 
 Today: a Python CLI with a live progress panel. Next: a native macOS app, so don't invest in more terminal UI.
 
-Plan: `PLAN.md`. Measurements: `docs/` (`speed.md`, `accuracy.md`, `short-chunks.md`, `spike.md`, `validation.md`). `docs/poster.png` is the README image.
+Plan: `PLAN.md`. Measurements: `docs/` (`speed.md`, `accuracy.md`, `short-chunks.md`, `spike.md`, `validation.md`, `mindmap.md`). `docs/poster.png` is the README image.
+
+Live mind map proof of concept: `experiments/mindmap/`, outside the `naisho` package (`docs/mindmap.md`). Foundation Models takes notes every window; a local Ollama model (gemma4:12b) files them into the map every few minutes.
 
 ## Public repository
 

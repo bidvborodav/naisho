@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Naisho Live Map</title>
+<style>
+  /* Two-sided mind map around the meeting, topic ribbon (themes x minutes) below, detail panel beside.
+     Accent is brand.ACCENT (naisho/brand.py). */
+  :root {
+    --bg: #fbfaf9; --surface: #ffffff; --fg: #1d1d1f; --muted: #6e6a66; --line: #e3dfdb; --accent: #eb6101;
+    --c1: #8e6c4a; --c2: #2f8f6f; --c3: #c2410c; --c4: #b42318; --c5: #6d5bd0;
+    --c6: #1f6fb2; --c7: #a2367a; --c8: #4d7c0f; --c9: #0e7490; --c10: #9a6b00;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+    --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121110; --surface: #1c1b1a; --fg: #f2f0ee; --muted: #a39e98; --line: #34312e; --accent: #ff7a1f;
+      --c1: #c9a27c; --c2: #5cc49f; --c3: #f0773a; --c4: #f26b5e; --c5: #a596f2;
+      --c6: #62a8e8; --c7: #e07ab8; --c8: #9acb4f; --c9: #4cc2d9; --c10: #e0ab3a; color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 var(--font); }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 20px; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+  h1 { font: 700 22px/1.1 var(--font-display); margin: 0; }
+  h1 span { color: var(--accent); }
+  label.file { color: var(--accent); cursor: pointer; }
+  input[type=file] { display: none; }
+  input[type=range] { flex: 1; min-width: 160px; accent-color: var(--accent); }
+  .stat { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #empty { color: var(--muted); max-width: 560px; }
+  h2 { font: 600 16px/1.2 var(--font-display); margin: 0; }
+
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+  .mapbox { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+  #map { display: block; width: 100%; min-width: 1100px; height: auto; }
+  #map text { fill: var(--fg); font-family: var(--font); }
+  #map .edge { fill: none; stroke-width: 1.6; opacity: .55; }
+  #map .idea text { font-size: 13px; }
+  #map .idea.new text { font-weight: 600; }
+  #map .min { fill: var(--muted); font: 11px var(--mono); }
+  #map .theme { cursor: pointer; }
+  #map .theme text { font: 600 14px var(--font-display); fill: #fff; }
+  #map .root text { font: 700 16px var(--font-display); }
+  #map g.dim { opacity: .22; }
+
+  aside { position: sticky; top: 16px; background: var(--surface); border: 1px solid var(--line);
+          border-radius: 14px; padding: 16px; display: grid; gap: 10px; min-width: 0; }
+  aside h3 { margin: 0; font: 600 17px/1.25 var(--font-display); }
+  aside ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .chip { font: 11px/1 var(--mono); padding: 3px 5px; border-radius: 5px; background: var(--bg);
+          border: 1px solid var(--line); color: var(--muted); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  .new-badge { color: var(--accent); font-size: 12px; }
+  button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; justify-self: start; }
+
+  .ribbon-box { overflow-x: auto; }
+  .ribbon { display: grid; min-width: 820px; row-gap: 4px; align-items: center; }
+  .ribbon .label { font-size: 13px; padding-right: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                   cursor: pointer; background: none; border: 0; text-align: left; color: var(--fg); font-family: inherit; }
+  .ribbon .cell { height: 16px; border-radius: 3px; margin-right: 1px; background: var(--line); opacity: .45; }
+  .ribbon .cell.on { opacity: 1; }
+  .ribbon .cell.future { opacity: .12; }
+  .ribbon .axis { font: 11px var(--mono); color: var(--muted); padding-top: 4px; }
+  .ribbon .row-dim { opacity: .3; }
+
+  .outline { display: none; gap: 8px; }
+  .outline details { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+  .outline summary { font: 600 15px var(--font-display); cursor: pointer; }
+  .outline ul { margin: 8px 0 2px; padding-left: 18px; display: grid; gap: 6px; }
+  @media (max-width: 900px) {
+    .main { grid-template-columns: minmax(0, 1fr); }
+    .mapbox, aside { display: none; }
+    .outline { display: grid; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><span>㊙︎</span> Live map</h1>
+    <label class="file">Open snapshots…<input id="file" type="file" accept=".jsonl,.json"></label>
+    <input id="time" type="range" min="0" max="0" value="0" aria-label="Map at this moment of the recording">
+    <span id="stat" class="stat"></span>
+  </header>
+  <p id="empty">Open the snapshots file that <code>replan.py</code> writes, or drop it here.
+    For a live view, serve this folder and open <code>viewer.html?src=snapshots.jsonl</code>.</p>
+  <section class="main" id="main" hidden>
+    <div class="mapbox"><svg id="map" role="img" aria-label="Mind map"></svg></div>
+    <aside id="panel" aria-live="polite"></aside>
+    <div class="outline" id="outline"></div>
+  </section>
+  <section id="ribbon-section" style="display:grid; gap:8px" hidden>
+    <h2>Як розмова поверталась до тем</h2>
+    <div class="ribbon-box"><div class="ribbon" id="ribbon"></div></div>
+  </section>
+</div>
+<script>
+let snaps = [];
+let follow = true; // stay on the newest snapshot while live
+let selected = null; // theme name
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const mm = (m) => `${m}′`;
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/** Snapshot nodes -> [{name, color, minutes, ideas: [{label, minutes}]}] */
+function themesOf(s) {
+  const toMin = (ts) => [...new Set(ts.map((t) => Math.floor(t / 60)))].sort((a, b) => a - b);
+  return s.nodes.filter((n) => n.kind === "theme").map((t, i) => {
+    const ideas = s.nodes.filter((n) => n.parent === t.id && n.kind === "idea")
+      .map((n) => ({ label: n.label, minutes: toMin(n.times) }));
+    return { name: t.label, color: `var(--c${(i % 10) + 1})`, ideas,
+             minutes: [...new Set(ideas.flatMap((x) => x.minutes))].sort((a, b) => a - b) };
+  });
+}
+
+function load(text) {
+  snaps = text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  $("time").max = Math.max(0, snaps.length - 1);
+  if (follow) $("time").value = $("time").max;
+  $("empty").hidden = snaps.length > 0;
+  $("main").hidden = $("ribbon-section").hidden = !snaps.length;
+  draw();
+}
+
+function el(name, attrs, parent, text) {
+  const e = document.createElementNS(NS, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+function draw() {
+  if (!snaps.length) return;
+  const i = +$("time").value;
+  const s = snaps[i];
+  const themes = themesOf(s);
+  const before = new Set(i ? themesOf(snaps[i - 1]).flatMap((t) => t.ideas.map((x) => x.label)) : []);
+  const now = Math.ceil(s.t1 / 60);
+  const total = Math.ceil(snaps.at(-1).t1 / 60);
+  if (selected && !themes.some((t) => t.name === selected)) selected = null;
+  drawMap(themes, before);
+  drawRibbon(themes, now, total);
+  drawOutline(themes);
+  drawPanel(themes, before);
+  const ideas = themes.reduce((n, t) => n + t.ideas.length, 0);
+  $("stat").textContent = `${mm(now)} · ${themes.length} тем · ${ideas} ідей · re-plan ${s.slow_s ?? "?"} s${s.error ? " · помилка, показано попередню мапу" : ""}`;
+}
+
+function drawMap(themes, before) {
+  const svg = $("map");
+  svg.replaceChildren();
+  const ROW = 24, GAP = 22, W = 1640, CX = W / 2, TX = 215, IX = 385;
+  const half = Math.ceil(themes.length / 2);
+  const right = themes.slice(0, half), left = themes.slice(half).reverse(); // clockwise from top right
+  const height = (side) => Math.max(0, side.reduce((h, t) => h + Math.max(1, t.ideas.length) * ROW + GAP, 0) - GAP);
+  const H = Math.max(height(right), height(left), 80) + 60;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const CY = H / 2;
+  const edges = el("g", {}, svg);
+  const side = (list, dir) => {
+    let y = (H - height(list)) / 2;
+    for (const t of list) {
+      const dim = selected && selected !== t.name ? "dim" : "";
+      const g = el("g", { class: dim }, svg), eg = el("g", { class: dim }, edges);
+      const top = y, bottom = y + Math.max(1, t.ideas.length) * ROW;
+      const ty = (top + bottom) / 2, tx = CX + dir * TX;
+      const w = t.name.length * 8.2 + 26;
+      el("path", { class: "edge", stroke: t.color, d: `M${CX + dir * 60},${CY} C${CX + dir * 120},${CY} ${tx - dir * 60},${ty} ${tx},${ty}` }, eg);
+      t.ideas.forEach((idea, k) => {
+        const iy = top + k * ROW + ROW / 2, ix = CX + dir * IX, sx = tx + dir * (w / 2 + 10);
+        el("path", { class: "edge", stroke: t.color, d: `M${sx},${ty} C${sx + dir * 40},${ty} ${ix - dir * 40},${iy} ${ix - dir * 6},${iy}` }, eg);
+        const fresh = before.size && !before.has(idea.label);
+        const ig = el("g", { class: `idea${fresh ? " new" : ""}` }, g);
+        el("circle", { cx: ix, cy: iy, r: fresh ? 5 : 3.5, fill: fresh ? "var(--accent)" : t.color }, ig);
+        const txt = el("text", { x: ix + dir * 10, y: iy + 4.5, "text-anchor": dir > 0 ? "start" : "end" }, ig, idea.label + "  ");
+        el("tspan", { class: "min" }, txt, idea.minutes.map(mm).join(" "));
+      });
+      const tg = el("g", { class: "theme", tabindex: 0, role: "button", "aria-label": t.name }, g);
+      el("rect", { x: tx - w / 2 + dir * 10, y: ty - 15, width: w, height: 30, rx: 15, fill: t.color }, tg);
+      el("text", { x: tx + dir * 10, y: ty + 5, "text-anchor": "middle" }, tg, t.name);
+      const pick = () => { selected = selected === t.name ? null : t.name; draw(); };
+      tg.addEventListener("click", pick);
+      tg.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      y = bottom + GAP;
+    }
+  };
+  side(right, 1);
+  side(left, -1);
+  const rg = el("g", { class: "root" }, svg);
+  el("rect", { x: CX - 62, y: CY - 22, width: 124, height: 44, rx: 22, fill: "var(--surface)", stroke: "var(--accent)", "stroke-width": 2 }, rg);
+  el("text", { x: CX, y: CY + 5.5, "text-anchor": "middle" }, rg, "Зустріч");
+}
+
+function drawRibbon(themes, now, total) {
+  const r = $("ribbon");
+  r.replaceChildren();
+  r.style.gridTemplateColumns = `190px repeat(${total}, minmax(8px, 1fr))`;
+  for (const t of themes) {
+    const dim = selected && selected !== t.name;
+    const label = document.createElement("button");
+    label.className = "label" + (dim ? " row-dim" : "");
+    label.textContent = t.name;
+    label.addEventListener("click", () => { selected = selected === t.name ? null : t.name; draw(); });
+    r.appendChild(label);
+    for (let m = 0; m < total; m++) {
+      const c = document.createElement("div");
+      const on = t.minutes.includes(m);
+      c.className = `cell${on ? " on" : ""}${m >= now ? " future" : ""}${dim ? " row-dim" : ""}`;
+      if (on) { c.style.background = t.color; c.title = `${t.name}, ${m}′`; }
+      r.appendChild(c);
+    }
+  }
+  r.appendChild(document.createElement("div"));
+  for (let m = 0; m < total; m++) {
+    const a = document.createElement("div");
+    a.className = "axis";
+    a.textContent = m % 10 === 0 ? mm(m) : "";
+    r.appendChild(a);
+  }
+}
+
+function drawOutline(themes) {
+  $("outline").innerHTML = themes.map((t) => `<details><summary><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</summary>
+    <ul>${t.ideas.map((x) => `<li>${esc(x.label)} <span class="chip">${x.minutes.map(mm).join(" ")}</span></li>`).join("")}</ul></details>`).join("");
+}
+
+function drawPanel(themes, before) {
+  const t = themes.find((x) => x.name === selected);
+  const fresh = (label) => before.size && !before.has(label) ? ` <span class="new-badge">нове</span>` : "";
+  $("panel").innerHTML = t
+    ? `<h3><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</h3>
+       <ul>${t.ideas.map((x) => `<li>${esc(x.label)}${fresh(x.label)}<br><span class="chip">${x.minutes.map(mm).join(" ")}</span></li>`).join("")}</ul>
+       <button class="link" id="all">Показати всі теми</button>`
+    : `<h3>Теми</h3><ul>${themes.map((x) => `<li><span class="dot" style="background:${x.color}"></span>${esc(x.name)}
+       <span class="stat">· ${x.ideas.length} · ${x.minutes.length ? `${x.minutes[0]}′–${x.minutes.at(-1)}′` : ""}</span></li>`).join("")}</ul>`;
+  $("all")?.addEventListener("click", () => { selected = null; draw(); });
+}
+
+$("time").addEventListener("input", () => { follow = +$("time").value === +$("time").max; draw(); });
+$("file").addEventListener("change", (e) => e.target.files[0]?.text().then(load));
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => { e.preventDefault(); e.dataTransfer.files[0]?.text().then(load); });
+document.addEventListener("keydown", (e) => {
+  const r = $("time");
+  if (e.target.closest?.("[role=button]")) return;
+  if (e.key === "ArrowRight") r.value = Math.min(+r.max, +r.value + 1);
+  else if (e.key === "ArrowLeft") r.value = Math.max(0, +r.value - 1);
+  else return;
+  follow = +r.value === +r.max;
+  draw();
+});
+
+// Live mode: poll a served snapshots file.
+const src = new URLSearchParams(location.search).get("src");
+if (src) {
+  const poll = () => fetch(src, { cache: "no-store" }).then((r) => r.text()).then(load).catch(() => {});
+  poll();
+  setInterval(poll, 5000);
+}
+</script>
+</body>
+</html>

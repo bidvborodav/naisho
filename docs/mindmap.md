@@ -1,0 +1,73 @@
+# Live mind map: proof of concept
+
+Question: can Naisho build a mind map **while** a conversation happens, updated every 30–60 s, fully on device (M1 Pro, 16 GB)?
+
+Answer so far: **yes for the mechanics, not yet for the quality.** A live, local, never-stale map works end to end. Its themes are still well below a map made from the full transcript.
+
+Code: `experiments/mindmap/`. Test input: a 64-minute, multi-speaker Ukrainian meetup recording (84 windows of ~45 s). Nothing from the recording is committed.
+
+## Pipeline
+
+```
+audio ─► feed.py ─────────► notes.swift ──────────► replan.py ──────────► viewer.html
+         Parakeet, 45 s      Foundation Models       gemma4:12b (Ollama)    map + topic ribbon
+         ~2 s per window     English notes, ~3 s     every ~4.5 min, ~45 s
+```
+
+```bash
+python experiments/mindmap/feed.py in.m4a --realtime > feed.jsonl   # live ASR
+xcrun swiftc -O experiments/mindmap/notes.swift -o notes
+./notes --fallback gemma3:4b < feed.jsonl > notes.jsonl             # fast loop
+python experiments/mindmap/replan.py notes.jsonl --model gemma4:12b > snapshots.jsonl  # slow loop (replays a notes log)
+# open viewer.html and pick snapshots.jsonl, or serve the folder: viewer.html?src=snapshots.jsonl
+```
+
+## Design: two loops
+
+1. **Fast loop: notes, every window.**
+   - Foundation Models writes 1–3 short English notes per window, with label, one sentence and minute. English is its strongest language; Ukrainian is not officially supported.
+   - It never touches the map, so it cannot mess it up.
+   - A refusal by its guardrail (technical talk like "injection") or a failure goes to a fallback Ollama model.
+2. **Slow loop: the map, every ~6 windows.**
+   - A larger local model sees the whole current map plus the new notes and **places** each note: which theme, which existing idea (by number) or a new one, or `-` for small talk. Code applies the placements.
+   - The answer stays small however big the map grows, and every note is accounted for.
+   - Seeing the whole map is what files a return to an earlier subject under the right theme.
+   - Limits: 10 themes, 8 ideas per theme. Past them, one small call merges ideas (or themes); the model returns groups of numbers and code checks them.
+
+The viewer draws the map as root → themes → ideas with their minutes, plus a ribbon of themes × minutes that shows how the talk came back to subjects.
+
+## Results (64-minute recording)
+
+| | Value |
+|---|---|
+| Live ASR (Parakeet) | 1.7 s per 45 s window, max 6.4 s |
+| Fast loop (Foundation Models) | 3.4 s per window median, p95 4.5 s; 161 notes; no errors; 1 guardrail refusal handled by the fallback |
+| Slow loop (gemma4:12b) | 44 s median, max 64 s per update; 159 of 161 notes filed; theme names 100% stable between updates |
+| Final map | 7 themes, 45 ideas, 5.2 words per idea |
+| Against a reference map made from the full transcript (10 themes) | about 4 themes recovered, 3 partly, 3 missing |
+
+Memory: the 16 GB Mac swapped heavily (6.6 of 8 GB swap) while gemma4:12b (7.9 GB) was loaded with a 16k context, and updates stalled for 5–9 minutes while Ollama unloaded and reloaded the model. Prompts stay under ~2k tokens, so the context is now 8k and `keep_alive` is 30 min.
+
+## What failed on the way
+
+| Attempt | What happened |
+|---|---|
+| One loop: Foundation Models edits the map every window | Surface words as labels, deep nonsense chains; a "black-hole" topic swallowed most talk. Recall through on-device embeddings (`NLEmbedding`) + a verify call helped, but the map still grew to 20 themes, 83 ideas and 430 details. |
+| Ukrainian labels on Foundation Models | Noisy labels with typos; English was clearly better. |
+| gemma3:4b only | Sentences as labels, raw transcript as details, one idea "continued" for the whole hour. |
+| Slow loop rewrites the whole map | gemma3:4b sorted by time, not meaning. gemma4:12b **copied the old map** once it held ~50 ideas: from minute 32 no new note reached it, and update time grew from 35 to 168 s. |
+| Placement with a yes/no `skip` field | The model set `skip: true` for every note while filling in a correct placement. Skipping is now written as theme `-`, and an update that files nothing retries once and otherwise keeps its notes for the next update. |
+| Model downloads | Ollama's pull timed out on a broken IPv6 route; fetching the same blobs over IPv4 with SHA-256 checks worked. |
+
+## Why quality is still below the reference
+
+1. **Themes freeze early.** The first update (minute 4) picks broad themes, and later notes keep being filed under them. Stability is good, but the themes never become the meeting's real subjects.
+2. **Compaction makes catch-all ideas.** Merging to stay under 8 ideas per theme produces vague ideas that span 10+ minutes.
+3. **Label noise.** Merged labels sometimes carry old idea numbers.
+
+## Next steps
+
+- **Re-derive themes every ~15 minutes** from all idea labels. The model returns theme names plus idea numbers, which is small output, so it cannot copy. Keep a theme name when its ideas stay together, so the map does not jump.
+- **Split instead of merge** when a theme is full: two specific themes beat one vague one.
+- Strip numbers from labels in code.
+- Live speakers: pyannote needs the whole file; a streaming diarizer is separate work.

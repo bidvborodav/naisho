@@ -36,6 +36,20 @@ Checks: tests first, then real runs on a copy of a recording at 80 and 120 colum
 
 Fixed after the first review: the footer blinked (rich erased the panel before each redraw), and ffmpeg's error messages could collide with the panel. Verified on 2026-11-29: real runs at 80 and 120 columns, with `NO_COLOR` and redirected; the transcript matched the previous version's.
 
+## Live mind map POC (`feat/live-mindmap-poc`)
+Question: can a mind map be built from live transcription, updated every 30–60 s, fully on device?
+Lives in `experiments/mindmap/`; the `naisho` package does not change.
+
+Flow: two loops. Details, numbers and dead ends: `docs/mindmap.md`.
+1. `feed.py`: plays a recording as if it were a microphone. Windows of about 45 s cut at the quietest point, transcribed by Parakeet. No speakers: pyannote needs the whole file.
+2. `notes.swift` (fast loop, every window): Foundation Models writes short English notes. Ollama is the fallback when it refuses or fails.
+3. `replan.py` (slow loop, every ~4.5 min): gemma4:12b sees the whole map and places each new note (theme, existing or new idea, or skip). Limits of 10 themes and 8 ideas per theme, enforced by small merge calls.
+4. `viewer.html`: map + topic ribbon, time slider, live polling.
+
+Status (2026-11-30): mechanics work on the 64-minute recording (159 of 161 notes filed, ~44 s per update, no stale map). Theme quality is below a reference map made from the full transcript: themes freeze early and merges get vague.
+
+Next: re-derive themes every ~15 min from all ideas; split full themes instead of merging.
+
 ## Decisions
 - No TUI: a native macOS app is next.
 - No stage cache: a failed run starts over. This also avoids stale results after changing `--speakers`.
