@@ -23,7 +23,7 @@ when there are too many themes, one call merges themes.
 
 Test mode runs both loops in turns, as they would run live: notes for N windows
 with the current ledger, then a map update.
-  python replan.py feed.jsonl --notes-bin ./notes [--fallback gemma3:4b] > snaps.jsonl
+  python replan.py feed.jsonl --notes-bin ./notes [--fallback gemma4:12b] > snaps.jsonl
 Replay mode files a finished notes log (no ledger feedback to the notes):
   python replan.py notes.jsonl > snapshots.jsonl
 """
@@ -39,6 +39,9 @@ import time
 import urllib.request
 
 MAX_THEMES, MAX_IDEAS = 10, 8
+# All person ideas go to one theme, enforced in code: the model otherwise made a
+# theme of each participant's name and squeezed subjects into catch-alls.
+PEOPLE = "Учасники"
 MAX_TERMS, MAX_GLOSSARY = 6, 30
 EXCERPT = 700  # characters of original text per window
 TIMEOUT = 240  # seconds per request
@@ -57,10 +60,11 @@ For every new note say what type it is and where it goes:
   question: a question left open or put to the group; resource: a repo, tool,
   link or document to look at; claim: any other opinion, fact or experience;
 - the theme: an existing theme name, written exactly, or a new theme of 1-4 words
-  when no theme fits (there can be at most {MAX_THEMES} themes);
+  when no theme fits (there can be at most {MAX_THEMES} themes). A theme is a
+  subject, never a person's name; people go under "{PEOPLE}";
 - the idea: the number of an existing idea of the same type that makes the same
-  point, or 0 for a new idea; a person gets one idea for all they said about
-  themselves;
+  point, or 0 for a new idea; a person gets one idea for what they said about
+  themselves, while their claims and proposals go under the subject;
 - for a new idea, its label: a statement of what was said, at most 12 words, that
   makes sense read on its own: the specific thing and what about it (what it
   does, what worked, what failed, what was agreed). Never a topic heading and
@@ -279,7 +283,7 @@ def place(model: str, themes: list[dict], ledger: dict, windows: list[dict]) -> 
         # A new idea. Without a label of its own (it was meant for an idea of
         # another type), the note's sentence says what was said.
         label = clean(p["label"]) or clean(note["summary"])
-        name = p["theme"].strip()
+        name = PEOPLE if kind == "person" else p["theme"].strip()
         if not name and 1 <= p["idea"] <= len(ideas):
             name = home[id(ideas[p["idea"] - 1])]["name"]
         if not name:
@@ -471,14 +475,12 @@ def compact(model: str, themes: list[dict]) -> int:
 def take_notes(
     notes_bin: str,
     ledger_path: str,
-    fallback: str | None,
+    options: list[str],
     windows: list[dict],
     before: dict | None,
 ) -> list[dict]:
     """Run the note-taker on these windows; it reads the current ledger."""
-    cmd = [notes_bin, "--ledger", ledger_path] + (
-        ["--fallback", fallback] if fallback else []
-    )
+    cmd = [notes_bin, "--ledger", ledger_path, *options]
     lines = "\n".join(json.dumps(w, ensure_ascii=False) for w in windows) + "\n"
     if before:  # the note-taker restarts per batch: give it the window before
         lines = (
@@ -487,6 +489,9 @@ def take_notes(
             + lines
         )
     out = subprocess.run(cmd, input=lines, capture_output=True, text=True, timeout=900)
+    for line in out.stderr.splitlines():  # why the on-device model failed
+        if "fallback" in line:
+            print(line, file=sys.stderr, flush=True)
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
@@ -524,10 +529,37 @@ def to_nodes(themes: list[dict], ledger: dict = EMPTY_LEDGER) -> list[dict]:
     return nodes
 
 
+def batches(path: str, every: int, follow: bool):
+    """Yield (windows, the window before them) to file in one update. Following a
+    live feed, an update takes every window that arrived meanwhile, so the map
+    never falls behind; the feed's {"end": true} line ends it."""
+    before, rows, part, done = None, [], "", False
+    with open(path) as f:
+        while True:
+            part += f.read()
+            *lines, part = part.split("\n")
+            if not follow:  # a finished file: its last line may lack a newline
+                lines, part, done = lines + [part], "", True
+            for line in filter(str.strip, lines):
+                row = json.loads(line)
+                done = done or bool(row.get("end"))
+                if "t0" in row:
+                    rows.append(row)
+            while rows and (len(rows) >= every or done):
+                take = rows if follow else rows[:every]
+                rows = rows[len(take) :]
+                yield take, before
+                before = take[-1]
+            if done:
+                return
+            time.sleep(2)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("source", help="feed.jsonl, or notes.jsonl to replay")
     ap.add_argument(
-        "source", type=argparse.FileType(), help="feed.jsonl, or notes.jsonl to replay"
+        "--follow", action="store_true", help="the feed is live: wait for new windows"
     )
     ap.add_argument("--model", default="gemma4:12b")
     ap.add_argument("--every", type=int, default=6, help="update every N windows")
@@ -535,26 +567,28 @@ def main() -> None:
     ap.add_argument(
         "--fallback", help="Ollama model for notes Foundation Models refuses"
     )
+    ap.add_argument(
+        "--notes-model", help="Ollama model for all notes, instead of on-device"
+    )
     ap.add_argument("--ledger", default="ledger.json")
     ap.add_argument("--notes-out", help="also write the notes taken here")
     args = ap.parse_args()
 
-    source = [json.loads(line) for line in args.source if line.strip()]
+    notes_options = (["--fallback", args.fallback] if args.fallback else []) + (
+        ["--model", args.notes_model] if args.notes_model else []
+    )
     notes_out = open(args.notes_out, "w") if args.notes_out else None
     themes: list[dict] = []
     ledger = dict(EMPTY_LEDGER)
     with open(args.ledger, "w") as f:
         json.dump(ledger, f)
     pending: list[dict] = []  # windows with notes not yet on the map
-    start = 0
-    stops = list(range(args.every, len(source), args.every)) + [len(source)]
-    for k in stops:
-        block, before = source[start:k], (source[start - 1] if start else None)
-        start = k
+    for block, before in batches(args.source, args.every, args.follow):
+        last = block[-1]  # its times, even if the note-taker drops windows
         fast_s = 0.0
         if args.notes_bin:
             block = take_notes(
-                args.notes_bin, args.ledger, args.fallback, block, before
+                args.notes_bin, args.ledger, notes_options, block, before
             )
             fast_s = max((w["s"] for w in block), default=0.0)
             if notes_out:
@@ -584,12 +618,13 @@ def main() -> None:
         except Exception as e:  # keep the map; these notes go into the next update
             error = str(e)
         took = time.monotonic() - tick
-        w = source[k - 1]
         snap = {
-            "t0": w["t0"],
-            "t1": w["t1"],
+            "t0": last["t0"],
+            "t1": last["t1"],
             "fast_s": round(fast_s, 1),
             "slow_s": round(took, 1),
+            # Live: seconds from the newest window's text to this map (feed "at").
+            "lag_s": round(time.time() - last["at"], 1) if "at" in last else None,
             "placed": placed,
             "notes": notes,
             "error": error,
@@ -608,7 +643,8 @@ def main() -> None:
         print(json.dumps(snap, ensure_ascii=False), flush=True)
         ideas = len(numbered_ideas(themes))
         print(
-            f"[{int(w['t1'] // 60)}m] {took:.0f}s, {len(themes)} themes, {ideas} ideas,"
+            f"[{int(last['t1'] // 60)}m] {took:.0f}s, {len(themes)} themes,"
+            f" {ideas} ideas, lag {snap['lag_s']}s,"
             f" filed {placed}/{notes} notes, {merges} merges,"
             f" glossary {len(ledger['glossary'])},"
             f" prompt max {biggest}/{NUM_CTX} tok,"

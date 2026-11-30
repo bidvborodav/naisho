@@ -14,13 +14,26 @@ audio ─► feed.py ─────────► notes.swift ─────�
          ~2 s per window     English notes, ~3 s     every ~4.5 min, ~45 s
 ```
 
+**Live** (needs Ollama with gemma4:12b and qwen3.5:4b, and the repo's `.venv`):
+
 ```bash
-python experiments/mindmap/feed.py in.m4a --realtime > feed.jsonl   # live ASR
-xcrun swiftc -O experiments/mindmap/notes.swift -o notes
-./notes --fallback gemma3:4b < feed.jsonl > notes.jsonl             # fast loop
-python experiments/mindmap/replan.py notes.jsonl --model gemma4:12b > snapshots.jsonl  # slow loop (replays a notes log)
+experiments/mindmap/live.sh            # default microphone; Ctrl-C ends the meeting
+experiments/mindmap/live.sh 1          # another input (ffmpeg -f avfoundation -list_devices true -i "")
+experiments/mindmap/live.sh rec.m4a    # a recording played in real time (demo, test); LIMIT=12 for 12 minutes
+```
+
+It records with ffmpeg, transcribes each ~45 s window (cut at the quietest moment), takes notes and updates the map every 4 windows, and opens the viewer, which follows the map as it grows. Everything goes to `~/naisho-live/<date_time>/`: the transcript windows, notes, ledger, map snapshots and logs. Audio is never saved. After Ctrl-C the last words are transcribed and the map gets a final update. Settings are environment variables listed at the top of the script.
+
+**Pieces** (for tests):
+
+```bash
+python experiments/mindmap/feed.py in.m4a --realtime > feed.jsonl   # or: feed.py --mic
+python experiments/mindmap/replan.py feed.jsonl --follow --notes-bin ./notes --fallback qwen3.5:4b > snapshots.jsonl
+python experiments/mindmap/replan.py notes.jsonl > snapshots.jsonl  # replay a notes log
 # open viewer.html and pick snapshots.jsonl, or serve the folder: viewer.html?src=snapshots.jsonl
 ```
+
+Metrics in every snapshot and log line: update time, **lag** (seconds from a window's text to the map that includes it), and **prompt size** per model call (`calls`, prompt and output tokens) plus the note-taker's largest prompt against its 4,096-token context. The log warns at 80% of either context: Ollama cuts longer prompts without an error.
 
 ## Design: two loops
 
@@ -116,6 +129,27 @@ Memory: the 16 GB Mac swapped heavily (6.6 of 8 GB swap) while gemma4:12b (7.9 G
 - Types are miscalibrated. Self-introductions often become claims, and project descriptions become actions. A catch-all "profiles of participants" idea collects several people.
 - The glossary keeps names that speech recognition got wrong in the same way every time (a product name heard as a similar English phrase): they do occur in the transcript, so the check passes. Only a seeded list of known names can fix those.
 - Foundation Models failed on every window for 5 minutes, and the Ollama fallback failed too (memory), so those minutes have no notes. The note-taker now retries on device once after 2 s and reports Ollama's own error.
+
+### Content fixes (after review: "it names the topic but not the proposed formats")
+
+- Notes must carry the content (what was proposed, the options, the question itself). A note that only says something was discussed is asked again; near-duplicates are dropped. Such notes fell from 31% to 19% with Foundation Models, and to 0 with gemma4:12b taking notes.
+- Each idea keeps the original text of its windows, shown under "Дослівно". Key points must be a conclusion, not a list of subjects.
+- A rule "one idea per person" made the map model name four themes after participants (score 2 / 3 / 5). All person ideas now go to one "Учасники" theme, enforced in code.
+
+## Live
+
+Two 12-minute live runs of the recording played in real time through `live.sh` (speech recognition, notes and map at once):
+
+| | Notes by qwen3.5:4b (fallback) | Notes by gemma4:12b |
+|---|---|---|
+| Lag (text → map), per update | 215, 204, 161, 121 s | 146, 209, 217, 103 s |
+| Note time per window | 9.5 s | 14 s |
+| Notes; "only discussed" | 28; some | 22; none |
+| Errors | 0 | 0 |
+
+- **Foundation Models does not work live on 16 GB.** With Parakeet and gemma4:12b loaded, every call fails inside its safety check (`com.apple.SensitiveContentAnalysisML` error 15 wrapping `ModelManagerError 1013`): the system cannot load its own models. This was also the cause of earlier 5-minute gaps. `--notes-model` (live: `NOTES_MODEL`) takes notes with an Ollama model instead.
+- gemma4:12b notes are the better choice: it is already loaded, so no extra memory, and it reads Ukrainian better. The map has a people branch with each person's work, questions written as questions, and concrete statements. Too many descriptions are typed as decisions.
+- The map trails speech by 2–3.5 minutes: notes for 4 windows plus placement take about as long as the 4 windows themselves.
 
 ## Why quality is still below the reference
 

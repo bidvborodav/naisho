@@ -170,7 +170,7 @@ function draw() {
   drawOutline(themes);
   drawPanel(themes, before);
   const ideas = themes.reduce((n, t) => n + t.ideas.length, 0);
-  $("stat").textContent = `${mm(now)} · ${themes.length} тем · ${ideas} ідей · re-plan ${s.slow_s ?? "?"} s${s.error ? " · помилка, показано попередню мапу" : ""}`;
+  $("stat").textContent = `${mm(now)} · ${themes.length} тем · ${ideas} ідей · оновлення ${s.slow_s ?? "?"} с${s.lag_s != null ? ` · затримка ${Math.round(s.lag_s)} с` : ""}${s.error ? " · помилка, показано попередню мапу" : ""}`;
 }
 
 function drawMap(themes, before) {

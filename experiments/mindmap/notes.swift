@@ -6,7 +6,7 @@
 // about, the subject now, one spelling per recurring name) is read before every
 // window, so the same subject keeps the same words across windows.
 //
-// Usage: python feed.py in.m4a | ./notes [--ledger ledger.json] [--fallback MODEL] > notes.jsonl
+// Usage: python feed.py in.m4a | ./notes [--ledger ledger.json] [--fallback MODEL | --model MODEL] > notes.jsonl
 // Output: {"t0", "t1", "text", "notes": [{"label", "summary", "kind", "owner"}], "continues", "s", "error",
 //          "prompt_tokens", "context"}  (on-device tokens: prompt + instructions + schema)
 
@@ -121,9 +121,12 @@ func onDevice(_ prompt: String) async throws -> Notes {
   try await LanguageModelSession(instructions: rules).respond(to: prompt, generating: Notes.self).content
 }
 
-/// On-device first, once more after a pause (failures can be momentary: once it
-/// failed every window for 5 minutes), then the Ollama fallback.
+/// On-device first, once more after a pause, then the Ollama fallback. On-device
+/// fails while memory is short (ModelManagerError 1013 inside its safety check),
+/// e.g. live, with speech recognition and the map model loaded on 16 GB; --model
+/// then uses an Ollama model for every window.
 func take(_ prompt: String, fallback: String?) async throws -> Notes {
+  if let model { return try await ollama(model, prompt) }
   do {
     return try await onDevice(prompt)
   } catch {
@@ -180,6 +183,7 @@ struct Line: Encodable {
 
 let args = CommandLine.arguments
 let fallback = args.firstIndex(of: "--fallback").map { args[$0 + 1] }
+let model = args.firstIndex(of: "--model").map { args[$0 + 1] }  // skip on-device
 let ledgerPath = args.firstIndex(of: "--ledger").map { args[$0 + 1] }
 var previous = ""
 while let raw = readLine() {

@@ -67,6 +67,8 @@ A review of iteration 2: every node was an "idea", so "share the repo" weighed t
 4. **Viewer**: a type mark on every idea; the detail panel lists each idea's notes and the action owner.
 5. **Ledger, incremental**: the full rewrite slowed updates to 290 s and its summaries drifted to the latest notes. Now one call sees only the themes this update touched, extends their summaries and adds terms; code merges it into the ledger. The glossary only grows, and a heard-as form is kept only if it occurs in the transcript text.
 6. **Ukrainian theme names**, checked in code: a new theme name without Cyrillic is translated by one small call.
+8. **Live** (done): `feed.py --mic` (ffmpeg, windows cut at quiet moments, no audio saved), `replan.py --follow` (each update takes every window that arrived), `live.sh` (feed, map loop, viewer; Ctrl-C ends with a final update). Metrics: lag and prompt tokens per call. On 16 GB, Foundation Models fails live, so notes come from gemma4:12b (`NOTES_MODEL`).
+   Next: make gemma4:12b notes the live default, calibrate the decision type, cut the 2–3.5 min lag (notes for a batch in one call).
 7. **Details on selection** (after review): the ledger call also writes one Ukrainian key point per theme. Selecting a theme shows its key point; selecting an idea shows its statement, type, minutes, owner, notes and the theme's key point. The map itself stays at themes and ideas.
 
 Test: the same 64-minute run and minute-overlap score, plus counts per type and a read of the labels.
