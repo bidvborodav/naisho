@@ -12,8 +12,11 @@ naisho memo.m4a --speakers 2
 ```
 
 ```
-[00:00:00] Speaker 1: Добрий день
-[00:00:03] Speaker 2: Дякую
+╭─ ないしょ ── New Recording 65.m4a · 88:47 audio · about 10 min.  ─╮
+│ ✔ Preparing audio     ━━━━━━━━━━━━━━━━━━  100%  0:11            │
+│ ✔ Finding speakers    ━━━━━━━━━━━━━━━━━━  100%  5:20            │
+│ ✔ Transcribing        ━━━━━━━━━━━━━━━━━━  100%  3:05            │
+╰───────────────────────────────────────────── stays on this Mac ─╯
 ```
 
 ## Install
